@@ -173,6 +173,22 @@ def test_explicit_target_chooses_reservation_even_during_active_refill():
     assert row is not None and row["participants"] == ["chef", "friend"]
 
 
+def test_unresolved_explicit_firewood_target_does_not_add_to_refill():
+    harness = FirewoodHarness(actor_id="friend")
+    _reserve(harness)
+    _activate_refill(harness)
+    event = FakeEvent()
+
+    asyncio.run(harness.firewood_support(event, "@123456 extra"))
+
+    assert harness.refill_calls == 0
+    assert "/添柴 @目标" in event.sent[-1]
+    row = get_reservation(
+        harness.roast_reservation_state, DRAW_DATE.isoformat(), "g1", "target"
+    )
+    assert row is not None and row["participants"] == ["chef"]
+
+
 def test_multiple_pending_reservations_require_target_when_no_refill():
     harness = FirewoodHarness(actor_id="friend")
     _reserve(harness, target="target-a", chef="chef-a")
