@@ -13,6 +13,7 @@ from pathlib import Path
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.core.star.filter.command import GreedyStr
 
 try:
     from .animated_image_feature import AnimatedImageMixin
@@ -234,7 +235,7 @@ class RollPigPlugin(
         return await super().oven_refill_support(event)
 
     @filter.command('猪圈日报', alias={'豬圈日報', '今日猪圈日报', '今日豬圈日報'}, priority=1000)
-    async def pigsty_daily_report(self, event: AstrMessageEvent, args: str=''):
+    async def pigsty_daily_report(self, event: AstrMessageEvent, args: GreedyStr):
         return await super().pigsty_daily_report(event, args)
 
     @getattr(filter, "button_action", lambda _: lambda handler: handler)(WEEKLY_VOTE_ACTION)

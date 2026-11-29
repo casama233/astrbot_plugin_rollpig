@@ -148,6 +148,10 @@ jobs:
           matrix = {
               "猪圈日报": ("pigsty_daily_report", {"args": ""}),
               "豬圈日報": ("pigsty_daily_report", {"args": ""}),
+              "猪圈日报 投票 1": ("pigsty_daily_report", {"args": "投票 1"}),
+              "豬圈日報 投票 １": ("pigsty_daily_report", {"args": "投票 １"}),
+              "猪圈日报 投票": ("pigsty_daily_report", {"args": "投票"}),
+              "猪圈日报 投票 1 2": ("pigsty_daily_report", {"args": "投票 1 2"}),
               "猪圈日报 状态": ("pigsty_daily_report", {"args": "状态"}),
               "豬圈日報 狀態": ("pigsty_daily_report", {"args": "狀態"}),
               "猪圈日报 狀態": ("pigsty_daily_report", {"args": "狀態"}),
