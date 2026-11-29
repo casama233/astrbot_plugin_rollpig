@@ -62,6 +62,9 @@ class ReservationFirewoodMixin:
 
         draw_date = self._today().isoformat()
         requested_target = str(self._extract_roast_target_id(event, args) or "")
+        if not requested_target and args.strip():
+            await event.send(event.plain_result('请用 /添柴 @目标 指定目标。'))
+            return
 
         # Keep PR #115's canonical behavior: while a refill round is live, a bare
         # /添柴 feeds that round. An explicit @ target always means reservation.

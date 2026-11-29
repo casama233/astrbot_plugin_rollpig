@@ -193,17 +193,17 @@ class RollPigPlugin(
         return await super().random_pigs(event, args)
 
     @filter.command('找猪', alias={'找豬', '搜猪', '搜豬'}, priority=1000)
-    async def find_pigs(self, event: AstrMessageEvent, keyword: str=''):
+    async def find_pigs(self, event: AstrMessageEvent, keyword: GreedyStr):
         return await super().find_pigs(event, keyword)
 
     @filter.command('今日烤猪', alias={'今日烤豬', '烤猪', '烤豬'}, priority=1000)
-    async def roast_today_pig(self, event: AstrMessageEvent, args: str = ""):
+    async def roast_today_pig(self, event: AstrMessageEvent, args: GreedyStr):
         if await self._feed_command(event, args):
             return
         return await super().roast_today_pig(event)
 
     @filter.command('烤群友', alias={'烤群友'}, priority=1000)
-    async def roast_group_member(self, event: AstrMessageEvent, args: str=''):
+    async def roast_group_member(self, event: AstrMessageEvent, args: GreedyStr):
         return await super().roast_group_member(event, args)
 
     @filter.command('随机烤群友', alias={'隨機烤群友'}, priority=1000)
@@ -211,7 +211,7 @@ class RollPigPlugin(
         return await super().roast_random_group_member(event)
 
     @filter.command('吃群友', alias={'吃群友'}, priority=1000)
-    async def eat_group_member(self, event: AstrMessageEvent, args: str=''):
+    async def eat_group_member(self, event: AstrMessageEvent, args: GreedyStr):
         return await super().eat_group_member(event, args)
 
     @filter.command('随机吃群友', alias={'隨機吃群友'}, priority=1000)
@@ -219,7 +219,7 @@ class RollPigPlugin(
         return await super().eat_random_group_member(event)
 
     @filter.command('打点后厨', alias={'打點後廚', '偷换烤架', '偷換烤架', '贿赂主厨', '賄賂主廚', '加急生火', '强行点火', '強行點火'}, priority=1000)
-    async def force_roast_group_member(self, event: AstrMessageEvent, args: str=''):
+    async def force_roast_group_member(self, event: AstrMessageEvent, args: GreedyStr):
         return await super().force_roast_group_member(event, args)
 
     @filter.command('烤箱补货', alias={'烤箱補貨', '烤箱补给', '烤箱補給'}, priority=1000)
@@ -227,7 +227,7 @@ class RollPigPlugin(
         return await super().oven_refill(event)
 
     @filter.command('添柴', alias={'加柴'}, priority=1000)
-    async def firewood_support(self, event: AstrMessageEvent, args: str=''):
+    async def firewood_support(self, event: AstrMessageEvent, args: GreedyStr):
         return await super().firewood_support(event, args)
 
     @filter.command('添煤', alias={'加煤', '烤箱添煤', '烤箱添柴'}, priority=1000)
