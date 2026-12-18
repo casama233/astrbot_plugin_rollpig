@@ -81,18 +81,6 @@ class CatalogService:
         )
 
     @staticmethod
-    def ordered_for_collection(
-        catalog: Sequence[Mapping[str, Any]], unlocked: Mapping[str, Any] | None
-    ) -> list[Mapping[str, Any]]:
-        """Put unlocked active pigs first while preserving active catalog order."""
-        unlocked_ids = set(unlocked) if isinstance(unlocked, Mapping) else set()
-        return [
-            pig for pig in catalog if str(pig.get("id") or "") in unlocked_ids
-        ] + [
-            pig for pig in catalog if str(pig.get("id") or "") not in unlocked_ids
-        ]
-
-    @staticmethod
     def collection_display_catalog(
         catalog: Sequence[Mapping[str, Any]],
         unlocked: Mapping[str, Any] | None,

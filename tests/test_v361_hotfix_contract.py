@@ -14,6 +14,7 @@ HELPER_FILES = (
     "reservation_firewood_feature.py",
     "help_feature.py",
     "random_roast_feature.py",
+    "permanent_collection_feature.py",
 )
 REPORT_ADAPTERS = {
     "pigsty_daily_report_status",
@@ -137,5 +138,6 @@ def test_corrupt_versioned_cloud_cache_is_repaired_early():
     legacy = _source("legacy_main.py")
     assert "def _cloud_cache_needs_repair" in legacy
     assert "self._load_cloud_pigs() is None" in legacy
-    assert "await asyncio.sleep(5 if damaged_cache" in legacy
-    assert "await self.sync_cloud_resources(force=True)" in legacy
+    sync_loop = _source("resource_failover_feature.py")
+    assert "self._initial_resource_sync_delay_seconds(damaged_cache=damaged_cache)" in sync_loop
+    assert "await self.sync_cloud_resources(force=True)" in sync_loop

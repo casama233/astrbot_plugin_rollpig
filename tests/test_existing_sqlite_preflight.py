@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from storage import SQLitePrimaryStorage, SQLiteStorage, StorageManager, StorageMigrationError
+from sqlite_v2_fixture import SQLiteV2Storage
+from storage import SQLitePrimaryStorage, StorageManager, StorageMigrationError
 
 
 @pytest.mark.parametrize('mode', ['auto', 'sqlite'])
@@ -86,7 +87,7 @@ def test_healthy_empty_database_and_new_install_remain_supported(tmp_path):
 
 
 def test_valid_v2_database_still_upgrades(tmp_path):
-    old = SQLiteStorage(tmp_path / 'rollpig.db', tmp_path, StorageManager.MANAGED_PATHS)
+    old = SQLiteV2Storage(tmp_path / 'rollpig.db', tmp_path, StorageManager.MANAGED_PATHS)
     old.save_json(tmp_path / 'pig_history.json', {'version': 1, 'users': {}, 'daily': {}, 'pig_snapshots': {}})
     old.checkpoint()
     manager = StorageManager(tmp_path)

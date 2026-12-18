@@ -1,6 +1,5 @@
 from rollpig_core import (
     identity_candidates,
-    is_public_ip,
     legacy_identity,
     namespace_identity,
     pre_instance_identity,
@@ -27,14 +26,6 @@ def test_instance_namespace_reads_pre_instance_and_raw_keys():
         "v2|aiocqhttp|user|123",
         "123",
     )
-
-
-def test_public_ip_filter():
-    assert is_public_ip("8.8.8.8")
-    assert not is_public_ip("127.0.0.1")
-    assert not is_public_ip("10.0.0.1")
-    assert not is_public_ip("169.254.169.254")
-
 
 
 def test_special_pig_state_keeps_cooking_roles_distinct():

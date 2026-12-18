@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 import time
@@ -18,17 +17,7 @@ class SQLitePrimaryStorage(LegacySQLiteStorage):
     disaster recovery; hot domain writes never rebuild or persist them.
     """
 
-    supports_lazy_compatibility_export = True
     schema_version = 6
-
-    RUNTIME_DOCUMENT_KEYS = (
-        "pig_history.json",
-        "roast_state.json",
-        "ai_roast_copies.json",
-        "local_overrides.json",
-        "deleted_pigs.json",
-        "rollpig_today.json",
-    )
 
     _retired = False
 
@@ -404,39 +393,6 @@ class SQLitePrimaryStorage(LegacySQLiteStorage):
             self._mark_primary_write_tx(connection)
             return result
 
-    def consume_roast_cooldown(
-        self,
-        *,
-        group_id: str,
-        actor_id: str,
-        now: float,
-        cooldown_seconds: int,
-    ) -> dict[str, Any]:
-        group_id = str(group_id)
-        actor_id = str(actor_id)
-        cooldown_key = f"{group_id}:{actor_id}"
-        now = float(now)
-        cooldown_seconds = max(1, int(cooldown_seconds))
-        with self.transaction() as connection:
-            row = connection.execute(
-                "SELECT last_used_at FROM roast_cooldowns WHERE cooldown_key = ?",
-                (cooldown_key,),
-            ).fetchone()
-            if row:
-                remaining = int(float(row["last_used_at"]) + cooldown_seconds - now)
-                if remaining > 0:
-                    return {"remaining": remaining, "claimed": False}
-            self._remember_identity(connection, actor_id)
-            connection.execute(
-                "INSERT INTO roast_cooldowns(cooldown_key, group_id, actor_id, last_used_at) "
-                "VALUES (?, ?, ?, ?) ON CONFLICT(cooldown_key) DO UPDATE SET "
-                "group_id = excluded.group_id, actor_id = excluded.actor_id, "
-                "last_used_at = excluded.last_used_at",
-                (cooldown_key, group_id, actor_id, now),
-            )
-            self._mark_primary_write_tx(connection)
-            return {"remaining": 0, "claimed": True}
-
     def increment_roast_count(
         self,
         *,
@@ -495,20 +451,6 @@ class SQLitePrimaryStorage(LegacySQLiteStorage):
             )
             self._mark_primary_write_tx(connection)
             return {"consumed": True}
-
-    def get_ai_roast_copies(
-        self,
-        *,
-        pig_id: str,
-        cutoff_date: str,
-        through_date: str,
-    ) -> dict[str, Any]:
-        pig_id = str(pig_id)
-        with self.transaction() as connection:
-            self._prune_ai_rows(connection, cutoff_date, through_date)
-            copies = self._selected_ai_copies_tx(connection, pig_id)
-            self._mark_primary_write_tx(connection)
-            return {"copies": copies}
 
     def claim_ai_roast_generation(
         self,
@@ -612,47 +554,6 @@ class SQLitePrimaryStorage(LegacySQLiteStorage):
             return {
                 "status": "ready" if stored else "failed",
                 "content": str(stored["content"]) if stored else "",
-                "copies": copies,
-            }
-
-    def store_ai_roast_copy(
-        self,
-        *,
-        pig_id: str,
-        generated_date: str,
-        content: str,
-        cutoff_date: str,
-        through_date: str,
-    ) -> dict[str, Any]:
-        pig_id = str(pig_id).strip()
-        generated_date = str(generated_date)
-        content = str(content).strip()
-        if not pig_id or not generated_date or not content:
-            raise ValueError('寫入 AI 銳評文案快取的參數無效')
-        with self.transaction() as connection:
-            self._prune_ai_rows(connection, cutoff_date, through_date)
-            cursor = connection.execute(
-                "INSERT OR IGNORE INTO ai_roast_copies(pig_id, generated_date, content) "
-                "VALUES (?, ?, ?)",
-                (pig_id, generated_date, content),
-            )
-            connection.execute(
-                "INSERT INTO ai_roast_generation_attempts(" 
-                "pig_id, generated_date, status, owner_token, attempted_at, completed_at) "
-                "VALUES (?, ?, 'ready', '', ?, ?) ON CONFLICT(pig_id, generated_date) "
-                "DO UPDATE SET status = 'ready', completed_at = excluded.completed_at",
-                (pig_id, generated_date, time.time(), time.time()),
-            )
-            stored = connection.execute(
-                "SELECT content FROM ai_roast_copies "
-                "WHERE pig_id = ? AND generated_date = ?",
-                (pig_id, generated_date),
-            ).fetchone()
-            copies = self._selected_ai_copies_tx(connection, pig_id)
-            self._mark_primary_write_tx(connection)
-            return {
-                "created": cursor.rowcount == 1,
-                "content": str(stored["content"]),
                 "copies": copies,
             }
 
@@ -1160,19 +1061,6 @@ class SQLitePrimaryStorage(LegacySQLiteStorage):
         """Generate legacy JSON documents in memory without persisting them."""
         with self._lock, self._connection() as connection:
             return self._compatibility_documents_from_sql(connection)
-
-    def document_hashes(self) -> dict[str, str]:
-        return {
-            key: hashlib.sha256(
-                json.dumps(
-                    value,
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    separators=(",", ":"),
-                ).encode("utf-8")
-            ).hexdigest()
-            for key, value in self.export_documents().items()
-        }
 
     def verify(self, *, deep: bool = True) -> dict[str, Any]:
         with self._lock, self._connection() as connection:

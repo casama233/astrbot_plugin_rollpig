@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from storage import SQLiteStorage, StorageManager
+from storage import SQLitePrimaryStorage, StorageManager
 
 
 def _pig(pig_id: str) -> dict:
@@ -10,7 +10,7 @@ def _pig(pig_id: str) -> dict:
 
 
 def test_sql_dashboard_insights_are_aggregate_only(tmp_path):
-    storage = SQLiteStorage(tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS)
+    storage = SQLitePrimaryStorage(tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS)
     storage.create_daily_draw(draw_date="2026-07-22", user_id="v2|qq@one|user|1", pig=_pig("pig-a"))
     storage.create_daily_draw(draw_date="2026-07-23", user_id="v2|discord@one|user|2", pig=_pig("pig-b"))
     storage.create_daily_draw(draw_date="2026-07-29", user_id="v2|qq@one|user|1", pig=_pig("pig-a"))
@@ -54,7 +54,7 @@ def test_sql_dashboard_insights_are_aggregate_only(tmp_path):
 
 
 def test_dashboard_insights_fill_all_twenty_eight_activity_days(tmp_path):
-    storage = SQLiteStorage(tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS)
+    storage = SQLitePrimaryStorage(tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS)
     result = storage.get_dashboard_insights(
         current_start="2026-07-29", current_end="2026-08-04",
         previous_start="2026-07-22", previous_end="2026-07-28",

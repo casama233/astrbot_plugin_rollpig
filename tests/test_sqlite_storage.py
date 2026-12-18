@@ -11,10 +11,10 @@ import pytest
 from storage import (
     JSONStorage,
     SQLitePrimaryStorage,
-    SQLiteStorage,
     StorageManager,
     StorageMigrationError,
 )
+from sqlite_v2_fixture import SQLiteV2Storage
 
 
 def _documents(root: Path) -> dict[str, object]:
@@ -119,17 +119,15 @@ def _documents(root: Path) -> dict[str, object]:
 
 def test_sqlite_storage_projects_real_v28_shapes(tmp_path):
     values = _documents(tmp_path)
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db",
         tmp_path,
         StorageManager.MANAGED_PATHS,
     )
-    storage.save_json_batch(
-        {tmp_path / relative: value for relative, value in values.items()}
-    )
+    storage.import_legacy_documents(values)
     health = storage.health()
     assert health["ok"] is True
-    assert health["documents"] == len(values)
+    assert health["documents"] == 0
     assert health["users"] == 1
     assert health["daily_draws"] == 1
 
@@ -273,20 +271,20 @@ def test_projection_smoke_for_one_hundred_thousand_users(tmp_path):
         "daily": {},
         "pig_snapshots": {},
     }
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db",
         tmp_path,
         StorageManager.MANAGED_PATHS,
     )
     started = time.monotonic()
-    storage.save_json(tmp_path / "pig_history.json", history)
+    storage.import_legacy_documents({"pig_history.json": history})
     elapsed = time.monotonic() - started
     assert storage.health()["users"] == 100_000
     assert elapsed < 45
 
 
 def test_unmanaged_cache_files_stay_on_json_fallback(tmp_path):
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db",
         tmp_path,
         StorageManager.MANAGED_PATHS,
@@ -298,9 +296,8 @@ def test_unmanaged_cache_files_stay_on_json_fallback(tmp_path):
     assert "pighub_images.json" not in storage.export_documents()
 
 
-
 def test_connection_context_rolls_back_and_closes(tmp_path, monkeypatch):
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db",
         tmp_path,
         StorageManager.MANAGED_PATHS,
@@ -334,7 +331,7 @@ def test_forced_json_mode_rejects_server_side_migration(tmp_path):
 
 
 def test_mixed_sqlite_and_fallback_batch_is_rejected_atomically(tmp_path):
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db",
         tmp_path,
         StorageManager.MANAGED_PATHS,
@@ -343,13 +340,12 @@ def test_mixed_sqlite_and_fallback_batch_is_rejected_atomically(tmp_path):
     cache = tmp_path / "pighub_images.json"
     with pytest.raises(ValueError, match=r"SQLite.*JSON.*混合"):
         storage.save_json_batch({history: {"users": {}}, cache: {"images": []}})
-    assert "pig_history.json" not in storage.export_documents()
+    assert storage.export_documents()["pig_history.json"]["users"] == {}
     assert not cache.exists()
 
 
-
 def test_projection_tables_enforce_identity_foreign_keys(tmp_path):
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db",
         tmp_path,
         StorageManager.MANAGED_PATHS,
@@ -385,7 +381,6 @@ def test_projection_tables_enforce_identity_foreign_keys(tmp_path):
             )
 
 
-
 def test_schema_v2_migrates_identity_columns_and_group_index(tmp_path):
     database = tmp_path / "rollpig.db"
     with sqlite3.connect(database) as connection:
@@ -411,7 +406,7 @@ def test_schema_v2_migrates_identity_columns_and_group_index(tmp_path):
             INSERT INTO daily_draws VALUES ('2026-08-04', 'v2|qq|user|1', 'pig', '', '["g1"]');
             """
         )
-    storage = SQLiteStorage(database, tmp_path, StorageManager.MANAGED_PATHS)
+    storage = SQLiteV2Storage(database, tmp_path, StorageManager.MANAGED_PATHS)
     with storage._connection() as connection:
         identity_columns = {row[1] for row in connection.execute("PRAGMA table_info(identities)")}
         draw_columns = {row[1] for row in connection.execute("PRAGMA table_info(daily_draws)")}
@@ -424,7 +419,7 @@ def test_schema_v2_migrates_identity_columns_and_group_index(tmp_path):
 
 
 def test_real_transaction_commits_and_rolls_back(tmp_path):
-    storage = SQLiteStorage(tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS)
+    storage = SQLitePrimaryStorage(tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS)
     with storage.transaction() as connection:
         storage._remember_identity(connection, "v2|qq|user|ok")
     with storage._connection() as connection:
@@ -441,10 +436,10 @@ def test_real_transaction_commits_and_rolls_back(tmp_path):
         ).fetchone()[0] == 0
 
 
-def test_indexed_domain_reads_and_projection_rebuild(tmp_path):
+def test_indexed_domain_reads(tmp_path):
     values = _documents(tmp_path)
-    storage = SQLiteStorage(tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS)
-    storage.save_json_batch({tmp_path / key: value for key, value in values.items()})
+    storage = SQLitePrimaryStorage(tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS)
+    storage.import_legacy_documents(values)
     collection = storage.get_user_collection(("v2|qq|user|10001",))
     draw = storage.get_daily_draw("2026-08-02", ("v2|qq|user|10001",))
     members = storage.get_group_members("2026-08-02", "v2|qq|group|20001")
@@ -453,15 +448,6 @@ def test_indexed_domain_reads_and_projection_rebuild(tmp_path):
     assert draw["original_pig_id"] == "pink-pig"
     assert members == ["v2|qq|user|10001"]
     assert victims == ["v2|qq|user|10001"]
-
-    with storage._connection() as connection:
-        connection.execute("DELETE FROM user_pigs")
-    broken = storage.verify()
-    assert broken["ok"] is False
-    assert "user_pigs" in broken["projection_mismatches"]
-    rebuilt = storage.rebuild_projections()
-    assert rebuilt["ok"] is True
-    assert storage.verify()["projection_ok"] is True
 
 
 def test_sql_collection_query_is_not_linear_in_all_users(tmp_path):
@@ -475,8 +461,8 @@ def test_sql_collection_query_is_not_linear_in_all_users(tmp_path):
         for index in range(25_000)
     }
     history = {"version": 1, "users": users, "daily": {}, "pig_snapshots": {}}
-    storage = SQLiteStorage(tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS)
-    storage.save_json(tmp_path / "pig_history.json", history)
+    storage = SQLitePrimaryStorage(tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS)
+    storage.import_legacy_documents({"pig_history.json": history})
     started = time.monotonic()
     result = storage.get_user_collection(("v2|qq|user|24999",))
     elapsed = time.monotonic() - started
@@ -493,28 +479,30 @@ def test_projection_verification_ignores_unprojectable_legacy_garbage(tmp_path):
     values["ai_roast_copies.json"]["copies"]["pink-pig"]["bad"] = ""
     values["local_overrides.json"].append({})
     values["deleted_pigs.json"].append("")
-    storage = SQLiteStorage(
+    storage = SQLiteV2Storage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
     storage.save_json_batch(
         {tmp_path / key: value for key, value in values.items()}
     )
-    assert storage.verify()["projection_ok"] is True
+    with storage._connection() as connection:
+        assert storage._projection_health(connection)["projection_ok"] is True
+    manager = StorageManager(tmp_path, mode="auto")
+    assert isinstance(manager.backend, SQLitePrimaryStorage)
+    assert manager.verify()["ok"] is True
 
 
 def test_dashboard_health_avoids_deep_document_projection_scan(
     tmp_path, monkeypatch
 ):
     values = _documents(tmp_path)
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
-    storage.save_json_batch(
-        {tmp_path / key: value for key, value in values.items()}
-    )
+    storage.import_legacy_documents(values)
     monkeypatch.setattr(
         storage,
-        "_projection_health",
+        "_normalized_health",
         lambda connection: (_ for _ in ()).throw(AssertionError("deep scan")),
     )
     health = storage.health()
@@ -522,8 +510,7 @@ def test_dashboard_health_avoids_deep_document_projection_scan(
     assert health["deep_verified"] is False
 
 
-
-def _empty_sql_documents(tmp_path: Path) -> tuple[SQLiteStorage, dict[str, object]]:
+def _empty_sql_documents(tmp_path: Path) -> tuple[SQLitePrimaryStorage, dict[str, object]]:
     values: dict[str, object] = {
         "rollpig_today.json": {"date": "", "records": {}},
         "pig_history.json": {
@@ -545,12 +532,10 @@ def _empty_sql_documents(tmp_path: Path) -> tuple[SQLiteStorage, dict[str, objec
         "local_overrides.json": [],
         "deleted_pigs.json": [],
     }
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
-    storage.save_json_batch(
-        {tmp_path / name: value for name, value in values.items()}
-    )
+    storage.import_legacy_documents(values)
     return storage, values
 
 
@@ -588,7 +573,7 @@ def test_sql_primary_daily_draw_is_cross_connection_idempotent(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
 
     first, _ = _empty_sql_documents(tmp_path)
-    second = SQLiteStorage(
+    second = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
 
@@ -627,7 +612,7 @@ def test_sql_primary_penalty_and_draw_share_transaction(tmp_path):
     roast["eaten_penalties"] = {
         "v2|qq|user|1": {"due_date": "2026-08-04", "failed": False}
     }
-    storage.save_json(tmp_path / "roast_state.json", roast)
+    storage.import_legacy_documents({"roast_state.json": roast})
     result = storage.create_daily_draw(
         draw_date="2026-08-04",
         user_id="v2|qq|user|1",
@@ -652,7 +637,7 @@ def test_sql_primary_penalty_and_draw_share_transaction(tmp_path):
         assert connection.execute("SELECT COUNT(*) FROM eaten_penalties").fetchone()[0] == 0
 
 
-def test_sql_primary_eat_rolls_back_all_tables_and_documents(tmp_path, monkeypatch):
+def test_sql_primary_eat_rolls_back_all_tables(tmp_path, monkeypatch):
     storage, _ = _empty_sql_documents(tmp_path)
     storage.create_daily_draw(
         draw_date="2026-08-04",
@@ -660,14 +645,11 @@ def test_sql_primary_eat_rolls_back_all_tables_and_documents(tmp_path, monkeypat
         pig={"id": "pig-a", "name": "A"},
         group_id="v2|qq|group|9",
     )
-    original_writer = storage._write_document_tx
 
-    def fail_on_roast(connection, key, value, **kwargs):
-        if key == "roast_state.json":
-            raise RuntimeError("fault injection")
-        return original_writer(connection, key, value, **kwargs)
+    def fail_before_commit(connection):
+        raise RuntimeError("fault injection")
 
-    monkeypatch.setattr(storage, "_write_document_tx", fail_on_roast)
+    monkeypatch.setattr(storage, "_mark_primary_write_tx", fail_before_commit)
     with pytest.raises(RuntimeError, match="fault injection"):
         storage.replace_daily_pig_with_eaten(
             draw_date="2026-08-04",
@@ -725,12 +707,11 @@ def test_sql_primary_eat_updates_draw_penalty_event_and_export_docs(tmp_path):
     assert storage.verify(deep=True)["projection_ok"] is True
 
 
-
 def test_sql_primary_metadata_merges_do_not_rebuild_or_erase_draws(
     tmp_path, monkeypatch
 ):
     first, _ = _empty_sql_documents(tmp_path)
-    second = SQLiteStorage(
+    second = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
     first.create_daily_draw(
@@ -767,7 +748,7 @@ def test_sql_primary_metadata_merges_do_not_rebuild_or_erase_draws(
 
 def test_sql_primary_legacy_claim_is_atomic_across_platforms(tmp_path):
     first, _ = _empty_sql_documents(tmp_path)
-    second = SQLiteStorage(
+    second = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
     one = first.claim_legacy_identity(
@@ -792,7 +773,7 @@ def test_sql_primary_eat_drops_malformed_legacy_event_keys(tmp_path):
     roast["eaten_events"] = {
         "not-json": {"actor_id": "broken", "outcome": "legacy", "at": 1}
     }
-    storage.save_json(tmp_path / "roast_state.json", roast)
+    storage.import_legacy_documents({"roast_state.json": roast})
     storage.create_daily_draw(
         draw_date="2026-08-04",
         user_id="v2|qq|user|1",
@@ -813,14 +794,13 @@ def test_sql_primary_eat_drops_malformed_legacy_event_keys(tmp_path):
     assert "not-json" not in storage.export_documents()["roast_state.json"]["eaten_events"]
 
 
-
 def test_sql_primary_successful_penalty_is_not_consumed_by_probe(tmp_path):
     storage, values = _empty_sql_documents(tmp_path)
     roast = values["roast_state.json"]
     roast["eaten_penalties"] = {
         "v2|qq|user|1": {"due_date": "2026-08-04", "failed": False}
     }
-    storage.save_json(tmp_path / "roast_state.json", roast)
+    storage.import_legacy_documents({"roast_state.json": roast})
 
     probe = storage.create_daily_draw(
         draw_date="2026-08-04",
@@ -856,15 +836,12 @@ def test_sql_primary_successful_penalty_rolls_back_with_failed_draw(
     roast["eaten_penalties"] = {
         "v2|qq|user|1": {"due_date": "2026-08-04", "failed": False}
     }
-    storage.save_json(tmp_path / "roast_state.json", roast)
-    original_writer = storage._write_document_tx
+    storage.import_legacy_documents({"roast_state.json": roast})
 
-    def fail_on_history(connection, key, value, **kwargs):
-        if key == "pig_history.json":
-            raise RuntimeError("draw fault injection")
-        return original_writer(connection, key, value, **kwargs)
+    def fail_before_commit(connection):
+        raise RuntimeError("draw fault injection")
 
-    monkeypatch.setattr(storage, "_write_document_tx", fail_on_history)
+    monkeypatch.setattr(storage, "_mark_primary_write_tx", fail_before_commit)
     with pytest.raises(RuntimeError, match="draw fault injection"):
         storage.create_daily_draw(
             draw_date="2026-08-04",
@@ -884,33 +861,6 @@ def test_sql_primary_successful_penalty_rolls_back_with_failed_draw(
         "due_date": "2026-08-04",
         "failed": False,
     }
-
-
-
-def test_sql_primary_roast_cooldown_is_cross_connection_unique(tmp_path):
-    first, _ = _empty_sql_documents(tmp_path)
-    second = SQLiteStorage(
-        tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
-    )
-    claimed = first.consume_roast_cooldown(
-        group_id="v2|qq|group|g",
-        actor_id="v2|qq|user|1",
-        now=1000.0,
-        cooldown_seconds=3600,
-    )
-    blocked = second.consume_roast_cooldown(
-        group_id="v2|qq|group|g",
-        actor_id="v2|qq|user|1",
-        now=1001.0,
-        cooldown_seconds=3600,
-    )
-    assert claimed["claimed"] is True
-    assert blocked["claimed"] is False
-    assert blocked["remaining"] == 3599
-    with first._connection() as connection:
-        assert connection.execute("SELECT COUNT(*) FROM roast_cooldowns").fetchone()[0] == 1
-    document = first.export_documents()["roast_state.json"]
-    assert document["cooldowns"]["v2|qq|group|g:v2|qq|user|1"] == 1000.0
 
 
 def test_sql_primary_roast_counts_increment_and_prune(tmp_path):
@@ -946,7 +896,7 @@ def test_sql_primary_roast_counts_increment_and_prune(tmp_path):
 
 def test_sql_primary_daily_backdoor_is_cross_connection_unique(tmp_path):
     first, _ = _empty_sql_documents(tmp_path)
-    second = SQLiteStorage(
+    second = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
     one = first.consume_daily_backdoor(
@@ -966,40 +916,35 @@ def test_sql_primary_daily_backdoor_is_cross_connection_unique(tmp_path):
     }
 
 
-def test_sql_primary_ai_copy_first_writer_wins_and_prunes(tmp_path):
-    first, _ = _empty_sql_documents(tmp_path)
-    second = SQLiteStorage(
-        tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
-    )
-    first.store_ai_roast_copy(
+def _store_ai_copy(storage, generated_date: str, content: str) -> dict:
+    window = {"cutoff_date": "2026-07-29", "through_date": "2026-08-04"}
+    storage.claim_ai_roast_generation(
         pig_id="pig-a",
-        generated_date="2026-07-01",
-        content="过期",
-        cutoff_date="2026-07-29",
-        through_date="2026-08-04",
+        generated_date=generated_date,
+        owner_token="owner",
+        attempted_at=1.0,
+        **window,
     )
-    one = first.store_ai_roast_copy(
+    return storage.complete_ai_roast_generation(
         pig_id="pig-a",
-        generated_date="2026-08-04",
-        content="第一份",
-        cutoff_date="2026-07-29",
-        through_date="2026-08-04",
+        generated_date=generated_date,
+        owner_token="owner",
+        content=content,
+        completed_at=2.0,
+        **window,
     )
-    two = second.store_ai_roast_copy(
-        pig_id="pig-a",
-        generated_date="2026-08-04",
-        content="第二份",
-        cutoff_date="2026-07-29",
-        through_date="2026-08-04",
-    )
-    assert one["created"] is True
-    assert two["created"] is False
-    assert two["content"] == "第一份"
-    cached = first.get_ai_roast_copies(
-        pig_id="pig-a", cutoff_date="2026-07-29", through_date="2026-08-04"
-    )
-    assert cached["copies"] == {"2026-08-04": "第一份"}
-    assert first.export_documents()["ai_roast_copies.json"]["copies"] == {
+
+
+def test_sql_primary_ai_copies_are_pruned_to_the_rolling_window(tmp_path):
+    storage, _ = _empty_sql_documents(tmp_path)
+    with storage.transaction() as connection:
+        connection.execute(
+            "INSERT INTO ai_roast_copies(pig_id, generated_date, content) "
+            "VALUES ('pig-a', '2026-07-01', '过期')"
+        )
+    completed = _store_ai_copy(storage, "2026-08-04", "第一份")
+    assert completed["copies"] == {"2026-08-04": "第一份"}
+    assert storage.export_documents()["ai_roast_copies.json"]["copies"] == {
         "pig-a": {"2026-08-04": "第一份"}
     }
 
@@ -1033,18 +978,15 @@ def test_sql_primary_catalog_override_and_delete_are_atomic(tmp_path):
     assert restored_documents["deleted_pigs.json"] == []
 
 
-def test_sql_primary_catalog_write_rolls_back_with_document_failure(
+def test_sql_primary_catalog_write_rolls_back_on_failure(
     tmp_path, monkeypatch
 ):
     storage, _ = _empty_sql_documents(tmp_path)
-    original = storage._write_document_tx
 
-    def fail_on_tombstones(connection, key, value, **kwargs):
-        if key == "deleted_pigs.json":
-            raise RuntimeError("catalog fault injection")
-        return original(connection, key, value, **kwargs)
+    def fail_before_commit(connection):
+        raise RuntimeError("catalog fault injection")
 
-    monkeypatch.setattr(storage, "_write_document_tx", fail_on_tombstones)
+    monkeypatch.setattr(storage, "_mark_primary_write_tx", fail_before_commit)
     with pytest.raises(RuntimeError, match="catalog fault injection"):
         storage.upsert_catalog_override(
             record={
@@ -1060,10 +1002,9 @@ def test_sql_primary_catalog_write_rolls_back_with_document_failure(
         ).fetchone()[0] == 0
 
 
-
 def test_v213_ai_generation_attempt_is_cross_connection_once_per_day(tmp_path):
     first, _ = _empty_sql_documents(tmp_path)
-    second = SQLiteStorage(
+    second = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
     one = first.claim_ai_roast_generation(
@@ -1110,7 +1051,7 @@ def test_v213_ai_generation_attempt_is_cross_connection_once_per_day(tmp_path):
 
 def test_v213_failed_ai_attempt_cannot_generate_again_that_day(tmp_path):
     first, _ = _empty_sql_documents(tmp_path)
-    second = SQLiteStorage(
+    second = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
     first.claim_ai_roast_generation(
@@ -1157,13 +1098,7 @@ def test_v213_runtime_snapshot_comes_from_normalized_tables(tmp_path):
         user_id="v2|qq|user|1",
         cutoff_date="2026-07-27",
     )
-    storage.store_ai_roast_copy(
-        pig_id="pig-a",
-        generated_date="2026-08-04",
-        content="SQL 文案",
-        cutoff_date="2026-07-29",
-        through_date="2026-08-04",
-    )
+    _store_ai_copy(storage, "2026-08-04", "SQL 文案")
     storage.upsert_catalog_override(
         record={
             "id": "local-pig",
@@ -1181,8 +1116,9 @@ def test_v213_runtime_snapshot_comes_from_normalized_tables(tmp_path):
             "deleted_pigs.json": '[]',
         }.items():
             connection.execute(
-                "UPDATE documents SET payload = ?, payload_sha256 = 'broken' WHERE key = ?",
-                (payload, key),
+                "INSERT INTO documents(key, payload, payload_sha256, updated_at) "
+                "VALUES (?, ?, 'broken', 1)",
+                (key, payload),
             )
     snapshot = storage.load_runtime_snapshot()
     assert snapshot["source"] == "normalized-sql-v3"
@@ -1214,8 +1150,8 @@ def test_v213_identity_claims_and_aliases_are_sql_primary(tmp_path):
     assert alias["changed"] is True
     with storage.transaction() as connection:
         connection.execute(
-            "UPDATE documents SET payload = '{\"version\":1}' "
-            "WHERE key = 'pig_history.json'"
+            "INSERT INTO documents(key, payload, payload_sha256, updated_at) "
+            "VALUES ('pig_history.json', '{\"version\":1}', 'broken', 1)"
         )
     history = storage.load_runtime_snapshot()["history"]
     assert history["identity_claims"]["users"]["123"] == "v2|qq|user|123"
@@ -1224,28 +1160,55 @@ def test_v213_identity_claims_and_aliases_are_sql_primary(tmp_path):
     assert bucket["by_user"]["v2|telegram@bot|user|123"] == "PigFriend"
 
 
-
 def test_v3_promotion_discards_stale_documents_without_overwriting_sql(tmp_path):
-    storage, _ = _empty_sql_documents(tmp_path)
-    storage.create_daily_draw(
-        draw_date="2026-08-04",
-        user_id="v2|qq|user|1",
-        pig={"id": "pig-a", "name": "A"},
-        group_id="v2|qq|group|9",
+    values = _documents(tmp_path)
+    roast_key = json.dumps(
+        ["2026-08-04", "v2|qq|group|9", "v2|qq|user|1"],
+        ensure_ascii=False,
     )
-    storage.increment_roast_count(
-        draw_date="2026-08-04",
-        group_id="v2|qq|group|9",
-        user_id="v2|qq|user|1",
-        cutoff_date="2026-07-27",
+    values["pig_history.json"] = {
+        "version": 1,
+        "users": {
+            "v2|qq|user|1": {
+                "total_draws": 1,
+                "active_days": 1,
+                "duplicate_streak": 0,
+                "pigs": {
+                    "pig-a": {
+                        "first_unlocked": "2026-08-04",
+                        "last_drawn": "2026-08-04",
+                        "count": 1,
+                    }
+                },
+            }
+        },
+        "daily": {
+            "2026-08-04": {
+                "draws": 1,
+                "new_unlocks": 1,
+                "users": ["v2|qq|user|1"],
+                "records": {"v2|qq|user|1": "pig-a"},
+                "groups": {"v2|qq|group|9": ["v2|qq|user|1"]},
+            }
+        },
+        "pig_snapshots": {"pig-a": {"id": "pig-a", "name": "A"}},
+    }
+    values["roast_state.json"] = {
+        "version": 1,
+        "daily_roast_counts": {roast_key: 1},
+    }
+    values["ai_roast_copies.json"] = {
+        "version": 2,
+        "copies": {"pig-a": {"2026-08-04": "SQL 保留文案"}},
+        "attempts": {"pig-a": {"2026-08-04": "ready"}},
+    }
+    storage = SQLiteV2Storage(
+        tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
-    storage.store_ai_roast_copy(
-        pig_id="pig-a",
-        generated_date="2026-08-04",
-        content="SQL 保留文案",
-        cutoff_date="2026-07-29",
-        through_date="2026-08-04",
+    storage.save_json_batch(
+        {tmp_path / key: value for key, value in values.items()}
     )
+    storage.set_write_authority("sql-primary-v2.14")
     with storage.transaction() as connection:
         connection.execute(
             "UPDATE documents SET payload = 'not-json', payload_sha256 = 'broken' "
@@ -1267,10 +1230,6 @@ def test_v3_promotion_discards_stale_documents_without_overwriting_sql(tmp_path)
     assert snapshot["history"]["daily"]["2026-08-04"]["records"][
         "v2|qq|user|1"
     ] == "pig-a"
-    roast_key = json.dumps(
-        ["2026-08-04", "v2|qq|group|9", "v2|qq|user|1"],
-        ensure_ascii=False,
-    )
     assert snapshot["roast_state"]["daily_roast_counts"][roast_key] == 1
     assert snapshot["ai_roast_copies"]["copies"]["pig-a"][
         "2026-08-04"
@@ -1280,44 +1239,25 @@ def test_v3_promotion_discards_stale_documents_without_overwriting_sql(tmp_path)
         "v2|qq|user|1"
     ] == "pig-a"
 
-def test_v213_domain_draw_write_ignores_stale_compatibility_documents(tmp_path):
-    storage, _ = _empty_sql_documents(tmp_path)
-    storage.create_daily_draw(
-        draw_date="2026-08-04",
-        user_id="v2|qq|user|1",
-        pig={"id": "pig-a", "name": "A"},
+
+def test_v3_promotion_rebuilds_damaged_tables_from_v2_documents(tmp_path):
+    values = _documents(tmp_path)
+    storage = SQLiteV2Storage(
+        tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
-    with storage.transaction() as connection:
-        connection.execute(
-            "UPDATE documents SET payload = ? WHERE key = 'pig_history.json'",
-            ('{"version":1,"users":{},"daily":{},"pig_snapshots":{}}',),
-        )
-        connection.execute(
-            "UPDATE documents SET payload = ? WHERE key = 'roast_state.json'",
-            ('{"version":1,"cooldowns":{},"daily_backdoors":{},"daily_roast_counts":{},"eaten_penalties":{},"eaten_events":{}}',),
-        )
-        connection.execute(
-            "UPDATE documents SET payload = ? WHERE key = 'rollpig_today.json'",
-            ('{"date":"","records":{}}',),
-        )
-    result = storage.create_daily_draw(
-        draw_date="2026-08-04",
-        user_id="v2|qq|user|2",
-        pig={"id": "pig-b", "name": "B"},
+    storage.save_json_batch(
+        {tmp_path / key: value for key, value in values.items()}
     )
-    day = result["history"]["daily"]["2026-08-04"]
-    assert day["draws"] == 2
-    assert day["records"] == {
-        "v2|qq|user|1": "pig-a",
-        "v2|qq|user|2": "pig-b",
-    }
     with storage._connection() as connection:
-        stored = json.loads(
-            connection.execute(
-                "SELECT payload FROM documents WHERE key = 'pig_history.json'"
-            ).fetchone()[0]
-        )
-    assert stored["daily"]["2026-08-04"]["draws"] == 2
+        connection.execute("DELETE FROM user_pigs")
+        health = storage._projection_health(connection)
+    assert "user_pigs" in health["projection_mismatches"]
+
+    manager = StorageManager(tmp_path, mode="auto")
+    assert isinstance(manager.backend, SQLitePrimaryStorage)
+    assert manager.verify()["ok"] is True
+    collection = manager.backend.get_user_collection(("v2|qq|user|10001",))
+    assert collection["pigs"]["pink-pig"]["count"] == 2
 
 
 def test_v213_projection_health_covers_schema3_tables(tmp_path):

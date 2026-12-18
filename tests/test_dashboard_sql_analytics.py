@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import time
 
-from storage import SQLiteStorage, StorageManager
+from storage import SQLitePrimaryStorage, StorageManager
 
 
 def _pig(pig_id: str) -> dict:
@@ -15,7 +15,7 @@ def _pig(pig_id: str) -> dict:
 
 
 def test_sql_dashboard_overview_aggregates_normalized_tables(tmp_path):
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
     storage.create_daily_draw(
@@ -55,11 +55,11 @@ def test_sql_dashboard_overview_aggregates_normalized_tables(tmp_path):
         {"id": "pig-b", "draws": 1, "collectors": 1},
     ]
     assert overview["observability"]["analytics_source"] == "normalized-sql"
-    assert overview["observability"]["schema_version"] == 5
+    assert overview["observability"]["schema_version"] == 6
 
 
 def test_dashboard_indexes_and_repair_observability(tmp_path):
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
     storage.rebuild_projections(reason="startup-auto")
@@ -83,7 +83,7 @@ def test_dashboard_indexes_and_repair_observability(tmp_path):
 
 
 def test_sql_dashboard_analytics_scales_to_hundred_thousand_users(tmp_path):
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
     with storage.transaction() as connection:
