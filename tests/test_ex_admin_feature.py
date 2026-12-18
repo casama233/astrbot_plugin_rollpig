@@ -235,3 +235,33 @@ def test_local_ex_upload_preserves_animated_gif_and_dynamic_mime(tmp_path):
         assert image.size == (512, 512)
         assert image.info.get("loop") == 2
     assert harness._ex_variant_image_path("pig", 2) == target
+
+
+def test_state_card_variants_do_not_reject_the_whole_ex_source(tmp_path):
+    """``eaten`` is not drawable, but sources may still ship variants for it."""
+    harness = _make(tmp_path)
+    harness.system_pigs = [{**BASE, "id": "eaten", "name": "吃掉了"}]
+    payload = {
+        "schema_version": 1,
+        "pigs": {
+            "pig": {"1": {"description": "云端 EX1"}},
+            "eaten": {"1": {"description": "状态卡"}},
+        },
+    }
+    harness.resource_active_dir.mkdir(parents=True, exist_ok=True)
+    (harness.resource_active_dir / "pig_ex_variants.json").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+    )
+    harness._reload_ex_variants()
+    assert harness._ex_variant_source == "cloud"
+    assert harness._decorate_ex_variant(BASE, "u1")["description"] == "云端 EX1"
+
+    harness._persist_local_ex_state(
+        {
+            "pig": {1: {"description": "本地 EX1"}},
+            "eaten": {1: {"description": "本地状态卡"}},
+        }
+    )
+    harness._reload_local_ex_variants()
+    assert harness._decorate_ex_variant(BASE, "u1")["description"] == "本地 EX1"
+    assert [pig["id"] for pig in harness.pig_list] == ["pig"]

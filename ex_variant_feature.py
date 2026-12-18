@@ -139,15 +139,24 @@ class ExVariantMixin:
             logger.warning(f"Felis EX 原创文案层无效，继续使用既有 EX 基线：{exc}")
             return {}
 
+    def _ex_source_pigs(self) -> list[dict]:
+        """Every record an EX source may target, including state cards.
+
+        The resource source ships variants for ``eaten``. Validating against the
+        drawable list alone would reject that source and drop it for every pig.
+        """
+        return [
+            item
+            for name in ("pig_list", "system_pigs")
+            for item in getattr(self, name, None) or []
+            if isinstance(item, dict)
+        ]
+
     def _read_ex_variant_source(
         self, path: Path, image_root: Path, source: str
     ) -> tuple[dict[str, dict[int, dict[str, str]]], Path, str]:
         payload = json.loads(path.read_text(encoding="utf-8-sig"))
-        pigs = [
-            item
-            for item in getattr(self, "pig_list", [])
-            if isinstance(item, dict)
-        ]
+        pigs = self._ex_source_pigs()
         pig_ids = {str(item.get("id") or "") for item in pigs}
         image_extensions = set(getattr(self, "IMAGE_EXTENSIONS", ("png",)))
         variants = validate_ex_variants(
@@ -233,11 +242,7 @@ class ExVariantMixin:
             )
             return
 
-        pigs = [
-            item
-            for item in getattr(self, "pig_list", [])
-            if isinstance(item, dict)
-        ]
+        pigs = self._ex_source_pigs()
         pig_ids = {str(item.get("id") or "") for item in pigs}
         image_extensions = set(getattr(self, "IMAGE_EXTENSIONS", ("png",)))
         bundled_copy = self._read_bundled_ex_copy(
