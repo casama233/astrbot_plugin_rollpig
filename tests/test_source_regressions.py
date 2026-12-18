@@ -25,7 +25,14 @@ def test_daily_draw_lock_contains_no_network_awaits():
     draw_locks = [node for node in ast.walk(method) if isinstance(node, ast.AsyncWith)]
     assert draw_locks
     for block in draw_locks:
-        assert not any(isinstance(node, ast.Await) for statement in block.body for node in ast.walk(statement))
+        awaited = [
+            ast.unparse(node.value)
+            for statement in block.body
+            for node in ast.walk(statement)
+            if isinstance(node, ast.Await)
+        ]
+        # Local storage calls are the only thing a draw may wait for here.
+        assert all(call.startswith("asyncio.to_thread(self.storage.") for call in awaited)
 
 
 def test_dashboard_aggregation_is_offloaded():

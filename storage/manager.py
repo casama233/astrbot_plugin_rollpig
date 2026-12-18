@@ -366,16 +366,21 @@ class StorageManager:
                 )
             stamp = time.strftime("%Y%m%d-%H%M%S")
             disabled = self.data_root / f"rollpig.db.disabled-{stamp}"
-            os.replace(self.database_path, disabled)
-            self._remove_sqlite_sidecars(self.database_path)
-            self.backend = self.json_storage
             state = {
                 "active_backend": "json",
                 "rolled_back_at": int(time.time()),
                 "disabled_database": disabled.name,
                 "documents": len(documents),
             }
-            self.json_storage.save_json(self.state_path, state)
+            os.replace(self.database_path, disabled)
+            try:
+                self._remove_sqlite_sidecars(self.database_path)
+                self.json_storage.save_json(self.state_path, state)
+            except Exception:
+                # The marker still names SQLite, so put its database back.
+                os.replace(disabled, self.database_path)
+                raise
+            self.backend = self.json_storage
             result = {
                 "status": "rolled-back",
                 "backend": "json",

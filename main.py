@@ -36,6 +36,7 @@ try:
     from .roast_feeding_feature import RoastFeedingMixin
     from .roast_reservation_feature import RoastReservationMixin
     from .state_persistence import DebouncedSnapshotWriter
+    from .storage_rollback_feature import StorageRollbackMixin
     from .weekly_tabloid_feature import WEEKLY_VOTE_ACTION, WeeklyTabloidMixin
 except ImportError:  # pragma: no cover - direct module loading compatibility
     from animated_image_feature import AnimatedImageMixin
@@ -58,6 +59,7 @@ except ImportError:  # pragma: no cover - direct module loading compatibility
     from roast_feeding_feature import RoastFeedingMixin
     from roast_reservation_feature import RoastReservationMixin
     from state_persistence import DebouncedSnapshotWriter
+    from storage_rollback_feature import StorageRollbackMixin
     from weekly_tabloid_feature import WEEKLY_VOTE_ACTION, WeeklyTabloidMixin
 
 
@@ -79,6 +81,7 @@ class RollPigPlugin(
     ExVariantMixin,
     PermanentCollectionMixin,
     ResourceFailoverMixin,
+    StorageRollbackMixin,
     _BaseRollPigPlugin,
 ):
     """RollPig Plus with growth, roast reservations and rich daily reports."""
