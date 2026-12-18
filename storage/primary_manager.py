@@ -342,6 +342,31 @@ class PrimaryStorageManager(LegacyStorageManager):
         if state.get("active_backend") != "json":
             self._recovery_required('儲存狀態記錄顯示目前並非已確認的 JSON 主控模式，數據庫檔案可能已遺失')
 
+    def _record_sqlite_authority(self, verification: dict[str, Any]) -> None:
+        """Backfill the marker for databases promoted before it was required.
+
+        Without it a later missing database looks like a first installation, and
+        months-old compatibility JSON would silently become the authority.
+        """
+        try:
+            if self.state_path.exists():
+                state = json.loads(self.state_path.read_text(encoding="utf-8"))
+                # An unreadable marker already fails closed; keep it as evidence.
+                if not isinstance(state, dict) or state.get("active_backend") == "sqlite":
+                    return
+            self.json_storage.save_json(
+                self.state_path,
+                {
+                    "active_backend": "sqlite",
+                    "recorded_at": int(time.time()),
+                    "schema_version": verification.get("schema_version", 0),
+                    "source": "verified-existing-sqlite",
+                },
+            )
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            # The healthy database stays usable; surface the gap in the panel.
+            self._last_error = f'SQLite 運作正常，但無法核驗或寫入儲存權威記錄 storage_state.json：{exc}'
+
     def _preflight_existing_sqlite(self) -> None:
         """Read the existing SQL identity before the backend initializes tables."""
         with self.database_path.open("rb") as source:
@@ -393,6 +418,7 @@ class PrimaryStorageManager(LegacyStorageManager):
                 self.backend = candidate
                 self._last_error = ""
                 self._discard_sidecar_snapshots(sidecar_snapshots)
+                self._record_sqlite_authority(verification)
                 return
             except Exception as exc:
                 self._rejected_sidecar_snapshots = sidecar_snapshots
@@ -488,9 +514,17 @@ class PrimaryStorageManager(LegacyStorageManager):
 
     def rollback_to_json(self) -> dict[str, Any]:
         with self._lock:
-            if isinstance(self.backend, SQLitePrimaryStorage):
-                self.backend.checkpoint()
-            return super().rollback_to_json()
+            previous = self.backend
+            if isinstance(previous, SQLitePrimaryStorage):
+                previous.checkpoint()
+            try:
+                return super().rollback_to_json()
+            finally:
+                if (
+                    isinstance(previous, SQLitePrimaryStorage)
+                    and self.backend is not previous
+                ):
+                    previous.retire()
 
     def status(self) -> dict[str, Any]:
         status = super().status()

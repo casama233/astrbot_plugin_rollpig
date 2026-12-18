@@ -30,6 +30,17 @@ class SQLitePrimaryStorage(LegacySQLiteStorage):
         "rollpig_today.json",
     )
 
+    _retired = False
+
+    def retire(self) -> None:
+        """Refuse late calls: connecting again would recreate an empty database."""
+        self._retired = True
+
+    def _connect(self) -> sqlite3.Connection:
+        if self._retired:
+            raise RuntimeError("SQLite storage was rolled back to JSON")
+        return super()._connect()
+
     def _initialize(self) -> None:
         # Run historical migrations first. Promotion is deliberately guarded:
         # stale compatibility documents may be discarded, but normalized table

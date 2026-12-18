@@ -1193,6 +1193,9 @@ class RollPigPlugin(FelisDirectFeature, Star):
             base, overrides, tombstones
         )
         self.save_json(self.catalog_path, self.pig_list)
+        self.pig_list, self.system_pigs = self.catalog_service.split_system_states(
+            self.pig_list
+        )
         self._thumbnail_cache.clear()
 
     def _cloud_state(self) -> dict:
@@ -2089,6 +2092,7 @@ class RollPigPlugin(FelisDirectFeature, Star):
 
     def _find_catalog_pig(self, pig_id: str) -> dict | None:
         pig = self.catalog_service.find(self.pig_list, pig_id)
+        pig = pig or self.catalog_service.find(self.system_pigs, pig_id)
         return pig if isinstance(pig, dict) else None
 
     def _choose_daily_pig(self, user_id: str, *, force_duplicate: bool = False) -> dict:
@@ -5025,7 +5029,7 @@ class RollPigPlugin(FelisDirectFeature, Star):
                 page = 1
             filtered = [
                 pig
-                for pig in self.pig_list
+                for pig in [*self.pig_list, *self.system_pigs]
                 if not query
                 or query
                 in " ".join(
@@ -5681,27 +5685,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
         except Exception as exc:
             logger.exception("导出 JSON 备份失败")
             return self._jsonify({"status": "error", "message": f'导出存储数据失败：{exc}'})
-
-    async def page_storage_rollback(self):
-        """管理面板：先把 SQLite 最新文档写回 JSON，再停用数据库。"""
-        try:
-            payload = await request.json(default={})
-            if not self._is_authorized_write_request(request, payload):
-                return self._jsonify({"status": "error", "message": '访问来源异常或校验令牌已失效'})
-            if not bool(payload.get("confirm")):
-                return self._jsonify({"status": "error", "message": '请先明确确认后再执行数据回滚操作'})
-            async with self._storage_admin_lock:
-                data = await asyncio.to_thread(self.storage_manager.rollback_to_json)
-                self.storage = self.storage_manager.backend
-            logger.warning(
-                f"存储已回滚到 JSON：disabled={data.get('disabled_database', '')}"
-            )
-            return self._jsonify({"status": "ok", "data": data})
-        except StorageMigrationError as exc:
-            return self._jsonify({"status": "error", "message": str(exc)})
-        except Exception as exc:
-            logger.exception("回滚 JSON 存储失败")
-            return self._jsonify({"status": "error", "message": f'存储数据回滚失败：{exc}'})
 
     async def page_resource_status(self):
         """管理面板：返回分层资源状态。"""

@@ -18,7 +18,25 @@ class CatalogService:
     persistence, rendering and AstrBot events stay outside this boundary.
     """
 
+    SYSTEM_STATE_IDS = frozenset({"eaten"})
+
     page_size: int = 12
+
+    @classmethod
+    def split_system_states(
+        cls, catalog: Sequence[Mapping[str, Any]]
+    ) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+        """Separate collectable pigs from presentation-only state cards.
+
+        The resource source ships ``eaten`` so its art and copy can be shown
+        after a pig is eaten. It must never be drawn, previewed or counted.
+        """
+        pigs: list[Mapping[str, Any]] = []
+        states: list[Mapping[str, Any]] = []
+        for pig in catalog:
+            is_state = str(pig.get("id") or "") in cls.SYSTEM_STATE_IDS
+            (states if is_state else pigs).append(pig)
+        return pigs, states
 
     @staticmethod
     def merge_layers(

@@ -199,3 +199,41 @@ def test_rollback_disabled_database_contains_latest_checkpointed_draw(tmp_path):
     assert restarted.backend.backend_name == "json"
     history = restarted.backend.load_json(tmp_path / "pig_history.json", {})
     assert history["daily"]["2026-08-04"]["records"]["v2|qq|user|9"] == "pig-z"
+
+
+@pytest.mark.parametrize("stale_marker", [None, '{"active_backend": "json"}'])
+def test_existing_database_without_marker_cannot_later_fall_back_to_old_json(
+    tmp_path, stale_marker
+):
+    """Databases promoted by older versions never recorded SQL authority."""
+    storage = StorageManager(tmp_path, mode="auto").backend
+    storage.create_daily_draw(
+        draw_date="2026-12-01", user_id="user-1", pig={"id": "pig-a", "name": "A"}
+    )
+    marker = tmp_path / "storage_state.json"
+    marker.unlink()
+    if stale_marker:
+        marker.write_text(stale_marker, encoding="utf-8")
+    _write_minimal_json_history(tmp_path)
+
+    StorageManager(tmp_path, mode="auto").backend.checkpoint()
+    assert json.loads(marker.read_text(encoding="utf-8"))["active_backend"] == "sqlite"
+
+    for suffix in ("", "-wal", "-shm"):
+        (tmp_path / f"rollpig.db{suffix}").unlink(missing_ok=True)
+    with pytest.raises(StorageMigrationError, match=r"docs/SQLITE-RECOVERY\.md"):
+        StorageManager(tmp_path, mode="auto")
+    assert not (tmp_path / "rollpig.db").exists()
+
+
+def test_marker_write_failure_does_not_block_a_healthy_database(tmp_path, monkeypatch):
+    StorageManager(tmp_path, mode="auto")
+    (tmp_path / "storage_state.json").unlink()
+
+    def read_only(*args, **kwargs):
+        raise OSError("read-only")
+
+    monkeypatch.setattr("storage.manager.JSONStorage.save_json", read_only)
+    manager = StorageManager(tmp_path, mode="auto")
+    assert isinstance(manager.backend, SQLitePrimaryStorage)
+    assert "read-only" in manager.status()["last_error"]
