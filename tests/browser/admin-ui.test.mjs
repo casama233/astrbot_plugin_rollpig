@@ -142,6 +142,15 @@ test('collection cards follow recently active players and keep the overall rate 
   assert.equal(text('ringValue'), '18.35%');
 });
 
+test('a quiet month shows zero instead of relabelling all-time averages', async t => {
+  const {dom, window} = createDom({overviewMetrics: {active_users: 0, active_average_unlocked: 0, active_average_unlock_rate: 0, active_median_unlocked: 0, active_median_unlock_rate: 0}});
+  t.after(() => dom.window.close());
+  runBootstrap(window);
+  await runCore(window);
+  assert.equal(window.document.getElementById('ringValue').textContent, '0%');
+  assert.match(window.document.getElementById('cRate').textContent, /活跃 0 人 · 中位数 0% · 全体累计 2\.3%/);
+});
+
 test('Analytics loads once on click and later clicks only refresh data', async t => {
   const {dom, window, calls} = createDom();
   t.after(() => dom.window.close());

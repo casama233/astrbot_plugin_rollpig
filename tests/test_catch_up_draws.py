@@ -1,13 +1,33 @@
 """Returning players fill recent gaps without faking attendance."""
 from __future__ import annotations
 
+import ast
 import asyncio
 import datetime
+import json
+import sys
 import threading
 import types
 from pathlib import Path
 
 import pytest
+
+try:  # Unit tests do not need a running AstrBot web server.
+    import astrbot.api.web  # type: ignore  # noqa: F401
+except ModuleNotFoundError:
+    astrbot_module = sys.modules.setdefault("astrbot", types.ModuleType("astrbot"))
+    api_module = sys.modules.setdefault("astrbot.api", types.ModuleType("astrbot.api"))
+    web_module = types.ModuleType("astrbot.api.web")
+    web_module.request = types.SimpleNamespace()
+    sys.modules.setdefault("astrbot.api.web", web_module)
+    astrbot_module.api = api_module
+    if not hasattr(api_module, "logger"):
+        api_module.logger = types.SimpleNamespace(
+            info=lambda *a, **k: None,
+            warning=lambda *a, **k: None,
+            error=lambda *a, **k: None,
+            exception=lambda *a, **k: None,
+        )
 
 from active_collection_metrics import ActiveCollectionMetricsMixin
 from catch_up_draw_feature import CatchUpDrawMixin
@@ -18,6 +38,16 @@ from storage.base import CATCH_UP_GROUP
 
 TODAY = datetime.date(2026, 12, 18)
 PIGS = [{"id": f"pig-{i}", "name": f"P{i}"} for i in range(40)]
+
+
+def _legacy(name: str):
+    source = (Path(__file__).parents[1] / "legacy_main.py").read_text(encoding="utf-8")
+    method = next(
+        node for node in ast.walk(ast.parse(source)) if getattr(node, "name", "") == name
+    )
+    scope = {"datetime": datetime}
+    exec("from __future__ import annotations\n" + ast.unparse(method), scope)
+    return scope[name]
 
 
 def _day(offset: int) -> str:
@@ -38,6 +68,8 @@ class _Base:
         self.collection_service = CollectionService()
         self.at_view_pig = True
         self.mentions: list[str] = []
+        self.history_path = root / "pig_history.json"
+        self.save_json = self.storage.save_json
         self.sql = getattr(self.storage, "supports_domain_writes", False)
 
     def _claim_command_event(self, event):
@@ -59,20 +91,15 @@ class _Base:
         return [user_id]
 
     def _dashboard_canonical_user_id(self, user_id):
-        return user_id
+        return user_id.removeprefix("legacy-")
 
     def _get_user_collection(self, user_id):
         if self.sql:
             return self.storage.get_user_collection((user_id,)) or {}
         return self.history["users"].get(user_id, {})
 
-    def _record_unlock(self, user_id, pig, day, *, group_id=""):
-        user = self.history["users"].setdefault(user_id, {"total_draws": 0, "pigs": {}})
-        user["pigs"].setdefault(pig["id"], {"first_unlocked": day, "count": 0})["count"] += 1
-        user["total_draws"] += 1
-        record = self.history["daily"].setdefault(day, {"records": {}, "groups": {}})
-        record["records"][user_id] = pig["id"]
-        record["groups"].setdefault(group_id, []).append(user_id)
+    _record_unlock = _legacy("_record_unlock")
+    _dashboard_json_day_facts = _legacy("_dashboard_json_day_facts")
 
     def draw(self, offset: int, user="u", pig=PIGS[0], group="g"):
         if self.sql:
@@ -89,9 +116,6 @@ class _Base:
 
     def _dashboard_logical_users(self):
         return self.history["users"]
-
-    def _dashboard_json_day_facts(self, day_key, item, logical_users=None):
-        return {"users": set(item.get("records", {}))}
 
     def _build_overview_data(self):
         return {"metrics": {}}
@@ -219,3 +243,43 @@ def test_filled_days_do_not_make_a_player_look_active(make):
     plugin = make()
     plugin.draw(2, user="ghost", group=CATCH_UP_GROUP)
     assert plugin._build_overview_data()["metrics"]["active_users"] == 0
+
+
+def test_json_mode_saves_the_caught_up_days(tmp_path):
+    plugin = _Plugin(tmp_path, "json")
+    plugin.draw(9)
+    plugin.roll()
+    saved = json.loads((tmp_path / "pig_history.json").read_text(encoding="utf-8"))
+    assert saved["daily"][_day(1)]["groups"] == {CATCH_UP_GROUP: ["u"]}
+    assert saved["users"]["u"]["total_draws"] == 4
+
+
+def test_json_day_without_a_record_still_counts_as_drawn(tmp_path):
+    plugin = _Plugin(tmp_path, "json")
+    plugin.draw(5)
+    plugin.history["daily"][_day(1)] = {"draws": 1, "users": ["u"]}
+    assert plugin.roll() == ["card"]
+
+
+def test_a_real_visit_under_another_id_beats_the_marker(tmp_path):
+    plugin = _Plugin(tmp_path, "json")
+    plugin.draw(1, user="u", group=CATCH_UP_GROUP)
+    plugin.draw(1, user="legacy-u")
+    facts = plugin._dashboard_json_day_facts(_day(1), plugin.history["daily"][_day(1)])
+    assert facts["users"] == {"u"}
+
+
+def test_a_failed_catch_up_keeps_earlier_days_and_todays_draw(tmp_path, monkeypatch):
+    plugin = _Plugin(tmp_path, "auto")
+    plugin.draw(9)
+    create = plugin.storage.create_daily_draw
+
+    def flaky(**kwargs):
+        if kwargs["draw_date"] == _day(1):
+            raise OSError("disk busy")
+        return create(**kwargs)
+
+    monkeypatch.setattr(plugin.storage, "create_daily_draw", flaky)
+    sent = plugin.roll()
+    assert plugin.days() == [0, 2, 9]
+    assert sent[0] == "card" and "补抽 1 次" in sent[1]

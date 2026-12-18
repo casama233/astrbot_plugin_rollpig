@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+from typing import Iterator
+
+from astrbot.api import logger
 
 try:
     from .storage.base import CATCH_UP_GROUP
@@ -32,8 +35,9 @@ class CatchUpDrawMixin:
         key = day.isoformat()
         if getattr(self.storage, "supports_domain_reads", False):
             return bool(self.storage.get_daily_draw(key, candidates))
-        records = self.history.get("daily", {}).get(key, {}).get("records", {})
-        return any(candidate in records for candidate in candidates)
+        day = self.history.get("daily", {}).get(key, {})
+        drawn = {*day.get("records", {}), *day.get("users", [])}
+        return not drawn.isdisjoint(candidates)
 
     def _missed_days(
         self, candidates: tuple[str, ...], today: datetime.date, limit: int
@@ -52,13 +56,24 @@ class CatchUpDrawMixin:
     def _catch_up_missed_days(
         self, user_id: str, storage_id: str, candidates: tuple[str, ...]
     ) -> list[tuple[dict, bool]]:
+        """Draw for the missed days; a failure here must never block today's draw."""
+        caught: list[tuple[dict, bool]] = []
+        try:
+            for result in self._draw_missed_days(user_id, storage_id, candidates):
+                caught.append(result)
+        except Exception:
+            logger.exception("缺席补抽中断，继续今日抽取")
+        return caught
+
+    def _draw_missed_days(
+        self, user_id: str, storage_id: str, candidates: tuple[str, ...]
+    ) -> Iterator[tuple[dict, bool]]:
         limit = self._catch_up_day_limit()
         if not limit or not self.pig_list:
-            return []
+            return
         collection = self._get_user_collection(user_id)
         if not int(collection.get("total_draws", 0) or 0):
-            return []  # A first draw has no absence to make up for.
-        caught: list[tuple[dict, bool]] = []
+            return  # A first draw has no absence to make up for.
         for day in self._missed_days(candidates, self._today(), limit):
             collection = self._get_user_collection(user_id)
             pig = self.draw_service.choose(self.pig_list, collection)
@@ -77,8 +92,7 @@ class CatchUpDrawMixin:
                 self._record_unlock(
                     storage_id, pig, day.isoformat(), group_id=CATCH_UP_GROUP
                 )
-            caught.append((pig, is_new))
-        return caught
+            yield pig, is_new
 
     @staticmethod
     def _catch_up_message(caught: list[tuple[dict, bool]]) -> str:
@@ -110,7 +124,11 @@ class CatchUpDrawMixin:
         facts = super()._dashboard_json_day_facts(day_key, item, logical_users)
         groups = item.get("groups", {}) if isinstance(item, dict) else {}
         absent = groups.get(CATCH_UP_GROUP, []) if isinstance(groups, dict) else []
-        facts["users"] = facts["users"] - {
-            self._dashboard_canonical_user_id(str(user_id)) for user_id in absent
-        }
+        if absent:
+            drawn = {*item.get("records", {}), *item.get("users", [])}
+            # One player may own several ids; any real draw counts as a visit.
+            facts["users"] = facts["users"] & {
+                self._dashboard_canonical_user_id(str(user_id))
+                for user_id in drawn.difference(absent)
+            }
         return facts
