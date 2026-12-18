@@ -262,6 +262,8 @@ def test_state_card_variants_do_not_reject_the_whole_ex_source(tmp_path):
             "eaten": {1: {"description": "本地状态卡"}},
         }
     )
+    harness._local_ex_variants = {}
     harness._reload_local_ex_variants()
+    assert set(harness._local_ex_variants) == {"pig", "eaten"}
     assert harness._decorate_ex_variant(BASE, "u1")["description"] == "本地 EX1"
     assert [pig["id"] for pig in harness.pig_list] == ["pig"]
