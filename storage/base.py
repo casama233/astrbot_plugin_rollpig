@@ -6,6 +6,10 @@ from pathlib import Path
 from typing import Any
 
 
+# Pseudo group on draws that fill a missed day; nobody was active on that date.
+CATCH_UP_GROUP = "catch-up"
+
+
 class StorageBackend(ABC):
     """Persistence contract used by RollPig business services.
 

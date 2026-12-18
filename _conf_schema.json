@@ -41,6 +41,12 @@
     "type": "int",
     "default": 15
   },
+  "catch_up_draw_days": {
+    "description": "缺席补抽天数上限",
+    "hint": "缺席后首次抽今日小猪时，最多补回最近几天的小猪；只计入图鉴与 EX，不影响今日小猪。可选范围 0-7，默认 2，填 0 关闭",
+    "type": "int",
+    "default": 2
+  },
   "enable_roast": {
     "description": "开启今日烤猪功能",
     "hint": "允许把当天抽到的小猪做成专属料理卡；若当天抽到人类、熟食或处于已被吃掉的状态则无法下锅",

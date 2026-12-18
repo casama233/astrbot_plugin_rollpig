@@ -16,7 +16,9 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.core.star.filter.command import GreedyStr
 
 try:
+    from .active_collection_metrics import ActiveCollectionMetricsMixin
     from .animated_image_feature import AnimatedImageMixin
+    from .catch_up_draw_feature import CatchUpDrawMixin
     from .message_delivery import MessageDeliveryMixin
     from .daily_report_profile_feature import DailyReportProfileMixin
     from .daily_report_feature import DailyReportMixin
@@ -39,7 +41,9 @@ try:
     from .storage_rollback_feature import StorageRollbackMixin
     from .weekly_tabloid_feature import WEEKLY_VOTE_ACTION, WeeklyTabloidMixin
 except ImportError:  # pragma: no cover - direct module loading compatibility
+    from active_collection_metrics import ActiveCollectionMetricsMixin
     from animated_image_feature import AnimatedImageMixin
+    from catch_up_draw_feature import CatchUpDrawMixin
     from message_delivery import MessageDeliveryMixin
     from daily_report_profile_feature import DailyReportProfileMixin
     from daily_report_feature import DailyReportMixin
@@ -82,6 +86,8 @@ class RollPigPlugin(
     PermanentCollectionMixin,
     ResourceFailoverMixin,
     StorageRollbackMixin,
+    ActiveCollectionMetricsMixin,
+    CatchUpDrawMixin,
     _BaseRollPigPlugin,
 ):
     """RollPig Plus with growth, roast reservations and rich daily reports."""
