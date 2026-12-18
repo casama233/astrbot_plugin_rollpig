@@ -38,7 +38,7 @@ const insights = {
   operations: {roasts: 1, eats: 0, ai: {ready: 1, failed: 0, generating: 0}},
 };
 
-function createDom({analyticsFailure = false, resourceStatus = {}, updateStatus = {}, postHandlers = {}, getFailures = {}} = {}) {
+function createDom({analyticsFailure = false, resourceStatus = {}, updateStatus = {}, postHandlers = {}, getFailures = {}, overviewMetrics = {}} = {}) {
   const dom = new JSDOM(BODY, {
     url: 'https://astrbot.test/#/overview', runScripts: 'dangerously', pretendToBeVisual: true,
   });
@@ -62,7 +62,7 @@ function createDom({analyticsFailure = false, resourceStatus = {}, updateStatus 
         if (analyticsFailure) throw new Error('analytics unavailable');
         return {status: 'ok', data: insights};
       }
-      if (pathName === 'overview') return {status: 'ok', data: {csrf_token: 'test', metrics: {total_users: 62, total_draws: 325, today_users: 16, catalog_count: 218, average_unlocked: 5.1, average_unlock_rate: 2.3}, trend: [{date: '08-14', users: 15, draws: 15, new_unlocks: 1}, {date: '08-15', users: 16, draws: 16, new_unlocks: 2}, {date: '08-16', users: 15, draws: 15, new_unlocks: 1}, {date: '08-17', users: 16, draws: 16, new_unlocks: 2}], top_pigs: []}};
+      if (pathName === 'overview') return {status: 'ok', data: {csrf_token: 'test', metrics: {total_users: 62, total_draws: 325, today_users: 16, catalog_count: 218, average_unlocked: 5.1, average_unlock_rate: 2.3, ...overviewMetrics}, trend: [{date: '08-14', users: 15, draws: 15, new_unlocks: 1}, {date: '08-15', users: 16, draws: 16, new_unlocks: 2}, {date: '08-16', users: 15, draws: 15, new_unlocks: 1}, {date: '08-17', users: 16, draws: 16, new_unlocks: 2}], top_pigs: []}};
       if (pathName === 'pigs') return {status: 'ok', data: {items: [], page: 1, pages: 1, total: 0}};
       if (pathName === 'resources/status') return {status: 'ok', data: {running: false, source: 'bundled', version: 'test', last_success: 0, last_attempt: 0, local_overrides: 0, deleted_count: 0, last_error: '', ...resourceStatus}};
       if (pathName === 'updates/status') return {status: 'ok', data: {current_version: '3.1.2', enabled: true, busy: false, storage: {backend: 'sqlite'}, ...updateStatus}};
@@ -128,6 +128,18 @@ test('overview KPI strip renders five useful cards and a smooth truthful activit
   const pathNumbers = (spark.getAttribute('d').match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
   const yValues = pathNumbers.filter((_, index) => index % 2 === 1);
   assert.ok(Math.max(...yValues) - Math.min(...yValues) < 18, 'a 15→16 fluctuation must not fill the sparkline height');
+});
+
+test('collection cards follow recently active players and keep the overall rate as context', async t => {
+  const {dom, window} = createDom({overviewMetrics: {active_users: 20, active_average_unlocked: 40, active_average_unlock_rate: 18.35, active_median_unlocked: 30.5, active_median_unlock_rate: 13.99}});
+  t.after(() => dom.window.close());
+  runBootstrap(window);
+  await runCore(window);
+  const text = id => window.document.getElementById(id).textContent;
+  assert.match(text('cAverage'), /中位数 30\.5 \/ 218 只 · 人均还差 178 只没摸到/);
+  assert.match(text('cRate'), /活跃 20 人 · 中位数 14% · 全体累计 2\.3%/);
+  assert.equal(text('insightAverage'), '40 只');
+  assert.equal(text('ringValue'), '18.35%');
 });
 
 test('Analytics loads once on click and later clicks only refresh data', async t => {

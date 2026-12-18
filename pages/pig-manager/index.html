@@ -886,7 +886,7 @@ function renderMetricVisuals(data){
   metricContext('cDraws',`近 14 日 <strong>+${totalDraws14.toLocaleString()} 次</strong> · 日均 ${metricDecimal(avgDraws)}`);
   if(delta===null)metricContext('cToday',`近 14 日日均 <strong>${metricDecimal(avgUsers)} 人</strong>`);
   else{const cls=delta>0?'metric-up':delta<0?'metric-down':'metric-flat',sign=delta>0?'+':'';metricContext('cToday',`较昨日 <strong class="${cls}">${sign}${delta} 人${deltaPct===null?'':` · ${sign}${metricDecimal(deltaPct)}%`}</strong> · 14 日均 ${metricDecimal(avgUsers)}`)}
-  metricContext('cAverage',`中位数 <strong>${metricDecimal(progress.median)} / ${catalog.toLocaleString()} 只</strong> · 人均还差 ${metricDecimal(remaining)} 只`);
+  metricContext('cAverage',`中位数 <strong>${metricDecimal(progress.median)} / ${catalog.toLocaleString()} 只</strong> · 人均还差 ${metricDecimal(remaining)} 只没摸到`);
   metricContext('cRate',`活跃 ${progress.active.toLocaleString()} 人 · 中位数 <strong>${metricDecimal(progress.medianRate)}%</strong> · 全体累计 ${metricDecimal(progress.overallRate)}%`);
   renderMetricMeter('vUsers',today,totalUsers,"今日活跃占总群友比例");
   if(cumulativeDraws.length)renderSpark('vDraws',cumulativeDraws,2,"近 14 日累计抽猪曲线");else renderMetricEmptyViz('vDraws',"近 14 日还没人来抽过猪");
