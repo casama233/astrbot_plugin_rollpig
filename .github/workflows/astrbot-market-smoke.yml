@@ -52,6 +52,28 @@ jobs:
           git clone --depth 1 --branch "$ASTRBOT_REF" https://github.com/AstrBotDevs/AstrBot .cache/AstrBot
           git clone --depth 1 --branch main https://github.com/AstrBotDevs/AstrBot_Plugins_Collection .cache/PluginCollection
 
+      # AstrBot 4.30.4+ enters a synchronous context manager around initialize(),
+      # but the official validator's NullStub only implements the async protocol.
+      # Add the missing pair; this is a no-op once the validator ships its own.
+      - name: Complete validator context-manager stub
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          path = Path(".cache/PluginCollection/scripts/validate_plugins/run.py")
+          source = path.read_text(encoding="utf-8")
+          head, marker, body = source.partition("class NullStub:\n")
+          if marker and "def __enter__" not in body.split("\nclass ", 1)[0]:
+              methods = (
+                  "    def __enter__(self):\n"
+                  "        return self\n\n"
+                  "    def __exit__(self, exc_type, exc, tb):\n"
+                  "        return False\n\n"
+              )
+              path.write_text(head + marker + methods + body, encoding="utf-8")
+              print("patched validator NullStub")
+          PY
+
       - name: Install AstrBot dependencies
         run: python -m pip install -r .cache/AstrBot/requirements.txt
 
