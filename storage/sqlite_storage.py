@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from .base import StorageBackend
+from .base import CATCH_UP_GROUP, StorageBackend
 from .json_storage import JSONStorage
 
 try:
@@ -950,6 +950,11 @@ class SQLiteStorage(StorageBackend):
             "last_repair_at": repaired_at,
         }
 
+    _CATCH_UP_DRAW = (
+        "EXISTS (SELECT 1 FROM daily_draw_groups g WHERE g.draw_date = d.draw_date "
+        f"AND g.user_id = d.user_id AND g.group_id = '{CATCH_UP_GROUP}')"
+    )
+
     def get_dashboard_overview(
         self,
         *,
@@ -1014,12 +1019,13 @@ class SQLiteStorage(StorageBackend):
                 for row in connection.execute(
                     "WITH logical_days AS ("
                     "  SELECT d.draw_date, COALESCE(ic.namespaced_id, d.user_id) AS logical_user, "
-                    "         MAX(d.was_new_unlock) AS was_new_unlock "
+                    "         MAX(d.was_new_unlock) AS was_new_unlock, "
+                    f"         MIN({self._CATCH_UP_DRAW}) AS catch_up "
                     "  FROM daily_draws d LEFT JOIN identity_claims ic "
                     "    ON ic.claim_kind = 'users' AND ic.legacy_id = d.user_id "
                     "  WHERE d.draw_date BETWEEN ? AND ? "
                     "  GROUP BY d.draw_date, COALESCE(ic.namespaced_id, d.user_id)"
-                    ") SELECT draw_date, COUNT(*) AS users, COUNT(*) AS draws, "
+                    ") SELECT draw_date, SUM(catch_up = 0) AS users, COUNT(*) AS draws, "
                     "COALESCE(SUM(was_new_unlock), 0) AS new_unlocks "
                     "FROM logical_days GROUP BY draw_date ORDER BY draw_date",
                     (str(start_date), str(end_date)),
@@ -1040,6 +1046,32 @@ class SQLiteStorage(StorageBackend):
             "top_pigs": top_pigs,
             "observability": observability,
         }
+
+    def get_active_unlock_counts(
+        self, *, since: str, catalog_ids: tuple[str, ...]
+    ) -> list[int]:
+        """Count unlocked catalog pigs for each logical user active since a date."""
+        catalog = {str(item) for item in catalog_ids}
+        with self._lock, self._connection() as connection:
+            counts = {
+                str(row[0]): 0
+                for row in connection.execute(
+                    "SELECT DISTINCT COALESCE(ic.namespaced_id, d.user_id) "
+                    "FROM daily_draws d LEFT JOIN identity_claims ic "
+                    "ON ic.claim_kind = 'users' AND ic.legacy_id = d.user_id "
+                    f"WHERE d.draw_date >= ? AND NOT {self._CATCH_UP_DRAW}",
+                    (str(since),),
+                )
+            }
+            for user_id, pig_id in connection.execute(
+                "SELECT DISTINCT COALESCE(ic.namespaced_id, up.user_id), up.pig_id "
+                "FROM user_pigs up LEFT JOIN identity_claims ic "
+                "ON ic.claim_kind = 'users' AND ic.legacy_id = up.user_id"
+            ):
+                if str(user_id) in counts and str(pig_id) in catalog:
+                    counts[str(user_id)] += 1
+        return list(counts.values())
+
     def get_dashboard_insights(
         self,
         *,
@@ -1116,17 +1148,22 @@ class SQLiteStorage(StorageBackend):
             connection.execute(
                 "CREATE TEMP TABLE IF NOT EXISTS dashboard_logical_draws("
                 "draw_date TEXT NOT NULL, user_id TEXT NOT NULL, pig_id TEXT NOT NULL, "
-                "was_new_unlock INTEGER NOT NULL, PRIMARY KEY(draw_date, user_id))"
+                "was_new_unlock INTEGER NOT NULL, catch_up INTEGER NOT NULL, "
+                "PRIMARY KEY(draw_date, user_id))"
             )
             connection.execute("DELETE FROM dashboard_logical_draws")
             connection.execute(
-                "INSERT INTO dashboard_logical_draws(draw_date, user_id, pig_id, was_new_unlock) "
-                "SELECT draw_date, logical_user, effective_pig, logical_new_unlock FROM ("
+                "INSERT INTO dashboard_logical_draws("
+                "draw_date, user_id, pig_id, was_new_unlock, catch_up) "
+                "SELECT draw_date, logical_user, effective_pig, logical_new_unlock, catch_up FROM ("
                 "  SELECT d.draw_date, COALESCE(ic.namespaced_id, d.user_id) AS logical_user, "
                 "         COALESCE(NULLIF(d.original_pig_id, ''), d.pig_id) AS effective_pig, "
                 "         MAX(d.was_new_unlock) OVER ("
                 "           PARTITION BY d.draw_date, COALESCE(ic.namespaced_id, d.user_id)"
                 "         ) AS logical_new_unlock, "
+                f"         MIN({self._CATCH_UP_DRAW}) OVER ("
+                "           PARTITION BY d.draw_date, COALESCE(ic.namespaced_id, d.user_id)"
+                "         ) AS catch_up, "
                 "         ROW_NUMBER() OVER ("
                 "           PARTITION BY d.draw_date, COALESCE(ic.namespaced_id, d.user_id) "
                 "           ORDER BY CASE WHEN d.user_id = COALESCE(ic.namespaced_id, d.user_id) "
@@ -1141,13 +1178,13 @@ class SQLiteStorage(StorageBackend):
 
             def summary(start_date: str, end_date: str) -> dict[str, Any]:
                 row = connection.execute(
-                    "SELECT COUNT(DISTINCT user_id) AS active_users, "
+                    "SELECT COUNT(DISTINCT user_id) FILTER (WHERE catch_up = 0) AS active_users, "
                     "COUNT(*) AS draws, COALESCE(SUM(was_new_unlock), 0) AS new_unlocks "
                     "FROM dashboard_logical_draws WHERE draw_date BETWEEN ? AND ?",
                     (start_date, end_date),
                 ).fetchone()
                 day_rows = connection.execute(
-                    "SELECT draw_date, COUNT(*) AS users FROM dashboard_logical_draws "
+                    "SELECT draw_date, SUM(catch_up = 0) AS users FROM dashboard_logical_draws "
                     "WHERE draw_date BETWEEN ? AND ? GROUP BY draw_date",
                     (start_date, end_date),
                 ).fetchall()
@@ -1177,7 +1214,7 @@ class SQLiteStorage(StorageBackend):
                 str(row[0])
                 for row in connection.execute(
                     "SELECT DISTINCT user_id FROM dashboard_logical_draws "
-                    "WHERE draw_date BETWEEN ? AND ?",
+                    "WHERE catch_up = 0 AND draw_date BETWEEN ? AND ?",
                     (str(current_start), str(current_end)),
                 ).fetchall()
             }
@@ -1185,7 +1222,7 @@ class SQLiteStorage(StorageBackend):
                 str(row[0])
                 for row in connection.execute(
                     "SELECT DISTINCT user_id FROM dashboard_logical_draws "
-                    "WHERE draw_date BETWEEN ? AND ?",
+                    "WHERE catch_up = 0 AND draw_date BETWEEN ? AND ?",
                     (str(previous_start), str(previous_end)),
                 ).fetchall()
             }
@@ -1201,7 +1238,7 @@ class SQLiteStorage(StorageBackend):
                     "eats": 0,
                 }
                 for row in connection.execute(
-                    "SELECT draw_date, COUNT(*) AS users, COUNT(*) AS draws, "
+                    "SELECT draw_date, SUM(catch_up = 0) AS users, COUNT(*) AS draws, "
                     "COALESCE(SUM(was_new_unlock), 0) AS new_unlocks "
                     "FROM dashboard_logical_draws WHERE draw_date BETWEEN ? AND ? "
                     "GROUP BY draw_date ORDER BY draw_date",

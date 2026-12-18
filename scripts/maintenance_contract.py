@@ -27,6 +27,7 @@ USER_FACING_PREFIXES = (
 USER_FACING_FILES = {
     "main.py",
     "legacy_main.py",
+    "catch_up_draw_feature.py",
     "help_feature.py",
     "help_system.py",
     "daily_report_core.py",
