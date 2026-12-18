@@ -226,14 +226,125 @@ def test_existing_database_without_marker_cannot_later_fall_back_to_old_json(
     assert not (tmp_path / "rollpig.db").exists()
 
 
-def test_marker_write_failure_does_not_block_a_healthy_database(tmp_path, monkeypatch):
-    StorageManager(tmp_path, mode="auto")
+def test_marker_write_failure_stops_loading_and_keeps_the_database(tmp_path, monkeypatch):
+    storage = StorageManager(tmp_path, mode="auto").backend
+    storage.create_daily_draw(
+        draw_date="2026-12-01", user_id="user-1", pig={"id": "pig-a", "name": "A"}
+    )
     (tmp_path / "storage_state.json").unlink()
 
     def read_only(*args, **kwargs):
         raise OSError("read-only")
 
-    monkeypatch.setattr("storage.manager.JSONStorage.save_json", read_only)
+    with monkeypatch.context() as patch:
+        patch.setattr("storage.manager.JSONStorage.save_json", read_only)
+        with pytest.raises(StorageMigrationError, match="read-only"):
+            StorageManager(tmp_path, mode="auto")
+
+    restarted = StorageManager(tmp_path, mode="auto").backend
+    assert restarted.get_user_collection(("user-1",))["total_draws"] == 1
+
+
+def test_unreadable_marker_is_kept_when_the_database_is_healthy(tmp_path):
+    StorageManager(tmp_path, mode="auto")
+    marker = tmp_path / "storage_state.json"
+    marker.write_text("not-json", encoding="utf-8")
+    assert isinstance(StorageManager(tmp_path, mode="auto").backend, SQLitePrimaryStorage)
+    assert marker.read_text(encoding="utf-8") == "not-json"
+
+
+@pytest.mark.parametrize("step", ["sidecars", "marker"])
+def test_late_rollback_failure_restores_sqlite(tmp_path, monkeypatch, step):
     manager = StorageManager(tmp_path, mode="auto")
-    assert isinstance(manager.backend, SQLitePrimaryStorage)
-    assert "read-only" in manager.status()["last_error"]
+    storage = manager.backend
+    storage.create_daily_draw(
+        draw_date="2026-12-01", user_id="user-1", pig={"id": "pig-a", "name": "A"}
+    )
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        if step == "sidecars":
+            patch.setattr(manager, "_remove_sqlite_sidecars", fail)
+        else:
+            patch.setattr(manager.json_storage, "save_json", fail)
+        with pytest.raises(OSError, match="disk full"):
+            manager.rollback_to_json()
+
+    assert manager.backend is storage
+    assert not list(tmp_path.glob("rollpig.db.disabled-*"))
+    storage.create_daily_draw(
+        draw_date="2026-12-02", user_id="user-1", pig={"id": "pig-b", "name": "B"}
+    )
+    restarted = StorageManager(tmp_path, mode="auto").backend
+    assert restarted.get_user_collection(("user-1",))["total_draws"] == 2
+
+
+def test_unrestorable_rollback_retires_sqlite_instead_of_recreating_it(tmp_path, monkeypatch):
+    import storage.manager as manager_module
+
+    manager = StorageManager(tmp_path, mode="auto")
+    storage = manager.backend
+    real_replace = manager_module.os.replace
+
+    def replace(source, target):
+        if Path(target) == manager.database_path:
+            raise OSError("cannot restore")
+        return real_replace(source, target)
+
+    def fail(*args, **kwargs):
+        raise OSError("busy")
+
+    monkeypatch.setattr(manager, "_remove_sqlite_sidecars", fail)
+    monkeypatch.setattr(manager_module.os, "replace", replace)
+    with pytest.raises(OSError, match="cannot restore"):
+        manager.rollback_to_json()
+    with pytest.raises(RuntimeError, match="rolled back"):
+        storage.create_daily_draw(
+            draw_date="2026-12-02", user_id="user-1", pig={"id": "pig-b", "name": "B"}
+        )
+    assert not manager.database_path.exists()
+    assert len(list(tmp_path.glob("rollpig.db.disabled-*"))) == 1
+
+
+def test_sqlite_writes_never_return_cached_documents(tmp_path):
+    """A late result must not be able to overwrite state reloaded by a rollback."""
+    storage = StorageManager(tmp_path, mode="auto").backend
+    draw = {"draw_date": "2026-12-01", "user_id": "u", "group_id": "g"}
+    ai = {
+        "pig_id": "pig-a", "generated_date": "2026-12-01",
+        "cutoff_date": "2026-11-01", "through_date": "2026-12-01",
+    }
+    results = [
+        storage.create_daily_draw(**draw, pig=None),
+        storage.create_daily_draw(**draw, pig={"id": "pig-a", "name": "A"}),
+        storage.create_daily_draw(**draw, pig={"id": "pig-a", "name": "A"}),
+        storage.replace_daily_pig_with_eaten(
+            **draw, due_date="2026-12-02", cutoff_date="2026-11-01", actor_id="chef",
+            outcome="eat_success", eaten_pig={"id": "eaten", "name": "吃掉了"},
+        ),
+        storage.consume_roast_charge(
+            group_id="g", actor_id="u", now=1000.0, max_charges=2, recovery_seconds=60
+        ),
+        storage.grant_roast_charge(
+            group_id="g", actor_id="u", now=1001.0, max_charges=2, recovery_seconds=60
+        ),
+        storage.claim_ai_roast_generation(
+            **ai, owner_token="t", attempted_at=1.0
+        ),
+        storage.complete_ai_roast_generation(
+            **ai, owner_token="t", content="copy", completed_at=2.0
+        ),
+        storage.increment_roast_count(**draw, cutoff_date="2026-11-01"),
+        storage.consume_daily_backdoor(
+            draw_date="2026-12-01", actor_id="u", cutoff_date="2026-11-01"
+        ),
+        storage.remember_identity_alias(namespace="tg", canonical_id="1", username="n"),
+        storage.claim_legacy_identity(
+            namespaced="v2|x|user|1", legacy="1", kind="users",
+            accepted_claims=("v2|x|user|1", "1"),
+        ),
+    ]
+    for result in results:
+        assert not {"history", "roast_state", "ai_roast_copies"} & set(result), result

@@ -3097,6 +3097,9 @@ class RollPigPlugin(FelisDirectFeature, Star):
                 if not claimed.get("claimed"):
                     return self._select_ai_from_recent(event, recent)
                 generated = await self._generate_ai_roast_copy(event, pig)
+                if not getattr(self.storage, "supports_domain_writes", False):
+                    # Storage was rolled back to JSON while the model was answering.
+                    return self._select_ai_bundle(event, generated)
                 completed = await asyncio.to_thread(
                     self.storage.complete_ai_roast_generation,
                     pig_id=pig_id,
@@ -3649,58 +3652,59 @@ class RollPigPlugin(FelisDirectFeature, Star):
         pig_to_send: dict | None = None
         send_user_id = actor_id
         group_id = self._event_group_id(event)
-        if getattr(self.storage, "supports_domain_writes", False):
-            if viewing_other:
-                pig_to_send = self._get_daily_pig(target_id, self._today())
-                if pig_to_send:
-                    send_user_id = target_id
-                else:
-                    response_text = 'Ta 今天还没抽猪呢，你可不能替人家领养。'
-            else:
-                storage_id = self._storage_user_key(actor_id)
-                candidates = tuple(self._user_read_candidates(actor_id))
-                probe = await asyncio.to_thread(
-                    self.storage.create_daily_draw,
-                    draw_date=today_str,
-                    user_id=storage_id,
-                    user_candidates=candidates,
-                    pig=None,
-                    group_id=group_id,
-                    penalty_should_fail=(
-                        random.randrange(100) < self.eaten_next_day_duplicate_percent
-                    ),
-                )
-                self._apply_domain_write_result(probe)
-                status = str(probe.get("status") or "")
-                if status in {"needs-pig", "penalty-duplicate"}:
-                    if not self.pig_list:
-                        response_text = '小猪档案读取异常，快去后台翻看报错日志！'
+        # Decide the backend under the lock: a rollback may switch it while we wait.
+        async with self._daily_draw_lock:
+            if getattr(self.storage, "supports_domain_writes", False):
+                if viewing_other:
+                    pig_to_send = self._get_daily_pig(target_id, self._today())
+                    if pig_to_send:
+                        send_user_id = target_id
                     else:
-                        proposed = self._choose_daily_pig(
-                            storage_id, force_duplicate=(status == "penalty-duplicate")
-                        )
-                        result = await asyncio.to_thread(
-                            self.storage.create_daily_draw,
-                            draw_date=today_str,
-                            user_id=storage_id,
-                            user_candidates=candidates,
-                            pig=proposed,
-                            group_id=group_id,
-                            penalty_should_fail=False,
-                        )
-                        self._apply_domain_write_result(result)
-                        if result.get("status") in {"created", "existing"}:
-                            pig_to_send = result.get("pig") or proposed
-                        elif result.get("status") == "penalty-duplicate":
-                            response_text = '猪圈数据写入发生拥堵，请稍后再试一次。'
-                        else:
-                            response_text = '小猪档案保存失败，请稍后重试。'
-                elif status == "existing":
-                    pig_to_send = probe.get("pig")
+                        response_text = 'Ta 今天还没抽猪呢，你可不能替人家领养。'
                 else:
-                    response_text = '小猪档案保存失败，请稍后重试。'
-        else:
-            async with self._daily_draw_lock:
+                    storage_id = self._storage_user_key(actor_id)
+                    candidates = tuple(self._user_read_candidates(actor_id))
+                    probe = await asyncio.to_thread(
+                        self.storage.create_daily_draw,
+                        draw_date=today_str,
+                        user_id=storage_id,
+                        user_candidates=candidates,
+                        pig=None,
+                        group_id=group_id,
+                        penalty_should_fail=(
+                            random.randrange(100) < self.eaten_next_day_duplicate_percent
+                        ),
+                    )
+                    self._apply_domain_write_result(probe)
+                    status = str(probe.get("status") or "")
+                    if status in {"needs-pig", "penalty-duplicate"}:
+                        if not self.pig_list:
+                            response_text = '小猪档案读取异常，快去后台翻看报错日志！'
+                        else:
+                            proposed = self._choose_daily_pig(
+                                storage_id, force_duplicate=(status == "penalty-duplicate")
+                            )
+                            result = await asyncio.to_thread(
+                                self.storage.create_daily_draw,
+                                draw_date=today_str,
+                                user_id=storage_id,
+                                user_candidates=candidates,
+                                pig=proposed,
+                                group_id=group_id,
+                                penalty_should_fail=False,
+                            )
+                            self._apply_domain_write_result(result)
+                            if result.get("status") in {"created", "existing"}:
+                                pig_to_send = result.get("pig") or proposed
+                            elif result.get("status") == "penalty-duplicate":
+                                response_text = '猪圈数据写入发生拥堵，请稍后再试一次。'
+                            else:
+                                response_text = '小猪档案保存失败，请稍后重试。'
+                    elif status == "existing":
+                        pig_to_send = probe.get("pig")
+                    else:
+                        response_text = '小猪档案保存失败，请稍后重试。'
+            else:
                 today_cache = self.load_json(
                     self.today_path, {"date": "", "records": {}}
                 )

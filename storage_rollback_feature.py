@@ -23,13 +23,11 @@ class StorageRollbackMixin:
     def _rollback_storage_to_json(self) -> dict:
         # The storage manager and both backends share this re-entrant lock.
         with self._data_lock:
-            try:
-                return self.storage_manager.rollback_to_json()
-            finally:
-                # Also covers a failure after the database was already retired.
-                if self.storage is not self.storage_manager.backend:
-                    self.storage = self.storage_manager.backend
-                    self._reload_json_runtime_state()
+            # A failed rollback raises and leaves SQLite as the live backend.
+            data = self.storage_manager.rollback_to_json()
+            self.storage = self.storage_manager.backend
+            self._reload_json_runtime_state()
+            return data
 
     def _reload_json_runtime_state(self) -> None:
         self._runtime_snapshot = {}
@@ -61,7 +59,8 @@ class StorageRollbackMixin:
                 return self._jsonify({"status": "error", "message": '访问来源异常或校验令牌已失效'})
             if not bool(payload.get("confirm")):
                 return self._jsonify({"status": "error", "message": '请先明确确认后再执行数据回滚操作'})
-            async with self._storage_admin_lock:
+            # A draw probes and then writes; never switch backends in between.
+            async with self._storage_admin_lock, self._daily_draw_lock:
                 data = await asyncio.to_thread(self._rollback_storage_to_json)
             logger.warning(
                 f"存储已回滚到 JSON：disabled={data.get('disabled_database', '')}"

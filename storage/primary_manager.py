@@ -348,12 +348,15 @@ class PrimaryStorageManager(LegacyStorageManager):
         Without it a later missing database looks like a first installation, and
         months-old compatibility JSON would silently become the authority.
         """
-        try:
-            if self.state_path.exists():
+        if self.state_path.exists():
+            try:
                 state = json.loads(self.state_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError):
                 # An unreadable marker already fails closed; keep it as evidence.
-                if not isinstance(state, dict) or state.get("active_backend") == "sqlite":
-                    return
+                return
+            if not isinstance(state, dict) or state.get("active_backend") == "sqlite":
+                return
+        try:
             self.json_storage.save_json(
                 self.state_path,
                 {
@@ -363,9 +366,12 @@ class PrimaryStorageManager(LegacyStorageManager):
                     "source": "verified-existing-sqlite",
                 },
             )
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            # The healthy database stays usable; surface the gap in the panel.
-            self._last_error = f'SQLite 運作正常，但無法核驗或寫入儲存權威記錄 storage_state.json：{exc}'
+        except OSError as exc:
+            self._last_error = (
+                f'SQLite 數據庫正常，但無法寫入儲存權威記錄 storage_state.json，系統已中止載入：{exc}。'
+                '請檢查數據目錄的磁碟空間與寫入權限後再重載，無須修復數據庫。詳見 docs/SQLITE-RECOVERY.md。'
+            )
+            raise StorageMigrationError(self._last_error) from exc
 
     def _preflight_existing_sqlite(self) -> None:
         """Read the existing SQL identity before the backend initializes tables."""
@@ -418,11 +424,11 @@ class PrimaryStorageManager(LegacyStorageManager):
                 self.backend = candidate
                 self._last_error = ""
                 self._discard_sidecar_snapshots(sidecar_snapshots)
-                self._record_sqlite_authority(verification)
-                return
             except Exception as exc:
                 self._rejected_sidecar_snapshots = sidecar_snapshots
                 self._recovery_required(str(exc))
+            self._record_sqlite_authority(verification)
+            return
         self._assert_json_authority()
         # Invalid legacy JSON must not fall through to a helper that overwrites
         # it with empty defaults. Only a failed, uncommitted SQL migration of
@@ -520,9 +526,10 @@ class PrimaryStorageManager(LegacyStorageManager):
             try:
                 return super().rollback_to_json()
             finally:
-                if (
-                    isinstance(previous, SQLitePrimaryStorage)
-                    and self.backend is not previous
+                # A missing path means the database moved, even if a later step
+                # failed and the backend could not be switched.
+                if isinstance(previous, SQLitePrimaryStorage) and (
+                    self.backend is not previous or not self.database_path.exists()
                 ):
                     previous.retire()
 

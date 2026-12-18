@@ -1,11 +1,15 @@
 """Rolling back to JSON must carry over everything recorded since startup."""
 from __future__ import annotations
 
+import ast
 import asyncio
+import datetime
 import json
 import sys
 import threading
+import time
 import types
+import uuid
 from pathlib import Path
 
 import pytest
@@ -36,6 +40,7 @@ class _Plugin(StorageRollbackMixin):
     def __init__(self, root: Path):
         self._data_lock = threading.RLock()
         self._storage_admin_lock = asyncio.Lock()
+        self._daily_draw_lock = asyncio.Lock()
         self.storage_manager = StorageManager(root, mode="auto", lock=self._data_lock)
         self.storage = self.storage_manager.backend
         self.history_path = root / "pig_history.json"
@@ -128,3 +133,72 @@ def test_page_requires_confirmation_then_rolls_back(tmp_path, monkeypatch):
         assert plugin.storage.backend_name == "json"
 
     asyncio.run(scenario())
+
+
+def test_rollback_waits_for_a_draw_between_probe_and_write(tmp_path, monkeypatch):
+    async def read(default=None):
+        return {"confirm": True}
+
+    monkeypatch.setattr(feature_module, "request", types.SimpleNamespace(json=read))
+
+    async def scenario():
+        plugin = _Plugin(tmp_path)
+        async with plugin._daily_draw_lock:
+            probe = plugin.storage.create_daily_draw(
+                draw_date="2026-12-01", user_id="u", pig=None
+            )
+            assert probe["status"] == "needs-pig"
+            rollback = asyncio.create_task(plugin.page_storage_rollback())
+            # Would finish in well under this time if it did not wait.
+            done, _ = await asyncio.wait({rollback}, timeout=1)
+            assert not done
+            assert _draw(plugin.storage, "2026-12-01")["created"] is True
+        assert (await rollback)["status"] == "ok"
+        assert set(plugin.history["daily"]) == {"2026-12-01"}
+
+    asyncio.run(scenario())
+
+
+def test_roll_pig_selects_its_backend_inside_the_draw_lock():
+    source = (Path(__file__).resolve().parents[1] / "legacy_main.py").read_text(
+        encoding="utf-8"
+    )
+    method = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "roll_pig"
+    )
+    locks = [node for node in ast.walk(method) if isinstance(node, ast.AsyncWith)]
+    assert len(locks) == 1
+    total = ast.unparse(method).count("self.storage")
+    assert total and ast.unparse(locks[0]).count("self.storage") == total
+
+
+def test_ai_copy_generated_across_a_rollback_is_still_used(tmp_path):
+    source = (Path(__file__).resolve().parents[1] / "legacy_main.py").read_text(
+        encoding="utf-8"
+    )
+    method = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_get_ai_roast_copy"
+    )
+    scope = {"asyncio": asyncio, "datetime": datetime, "time": time, "uuid": uuid}
+    exec("from __future__ import annotations\n" + ast.unparse(method), scope)
+
+    async def scenario():
+        plugin = _Plugin(tmp_path)
+        lock = asyncio.Lock()
+        plugin.enable_ai_roast_copy = True
+        plugin._today = lambda: datetime.date(2026, 12, 1)
+        plugin._ai_roast_lock = lambda pig_id: lock
+        plugin._select_ai_bundle = lambda event, payload: payload
+
+        async def generate(event, pig):
+            await asyncio.to_thread(plugin._rollback_storage_to_json)
+            return "fresh copy"
+
+        plugin._generate_ai_roast_copy = generate
+        return await scope["_get_ai_roast_copy"](plugin, None, {"id": "pig-a"})
+
+    assert asyncio.run(scenario()) == "fresh copy"
