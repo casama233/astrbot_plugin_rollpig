@@ -12,7 +12,6 @@ from pathlib import Path
 from typing import Any
 
 from . import manager as legacy_manager
-from .json_storage import JSONStorage
 from .manager import StorageManager as LegacyStorageManager
 from .manager import StorageMigrationError
 from .sqlite_primary import SQLitePrimaryStorage
@@ -21,8 +20,7 @@ from .sqlite_primary import SQLitePrimaryStorage
 class PrimaryStorageManager(LegacyStorageManager):
     """v3 storage selector with verified bootstrap and fail-closed recovery."""
 
-    # Preserve the public v2 path set for integrations that instantiate the
-    # legacy SQLiteStorage directly. v3 itself stores only runtime authority
+    # Preserve the public v2 path set. v3 itself stores only runtime authority
     # documents; the cloud catalog remains an ordinary replaceable JSON cache.
     MANAGED_PATHS = {
         "rollpig_today.json",
@@ -548,4 +546,3 @@ class PrimaryStorageManager(LegacyStorageManager):
 
 
 StorageManager = PrimaryStorageManager
-JSONStorageBackend = JSONStorage

@@ -7,7 +7,6 @@ import shutil
 import threading
 import time
 import uuid
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +20,10 @@ class StorageMigrationError(RuntimeError):
 
 
 class StorageManager:
-    """Select, migrate, verify, export and roll back the storage backend."""
+    """Shared backup, verification and rollback steps.
+
+    ``PrimaryStorageManager`` adds backend selection, migration and export.
+    """
 
     IDENTITY_BRIDGE_MARKER = ".rollpig-enhanced-origin.json"
     IDENTITY_BRIDGE_VERSION = "3.1.4"
@@ -94,46 +96,6 @@ class StorageManager:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def _new_sqlite(self, path: Path | None = None) -> SQLiteStorage:
-        return SQLiteStorage(
-            path or self.database_path,
-            self.data_root,
-            self.MANAGED_PATHS,
-            fallback=self.json_storage,
-            lock=self._lock,
-            busy_timeout_ms=self.busy_timeout_ms,
-        )
-
-    def _select_initial_backend(self) -> None:
-        if self.mode == "json":
-            self.backend = self.json_storage
-            return
-        if not self.database_path.exists():
-            if self.mode == "sqlite":
-                self._last_error = '設定指定啟用 SQLite，但數據庫尚未完成遷移，系統已安全切回 JSON 儲存'
-            self.backend = self.json_storage
-            return
-        try:
-            candidate = self._new_sqlite()
-            verification = candidate.verify()
-            if (
-                verification.get("integrity") == "ok"
-                and int(verification.get("foreign_key_errors", 0) or 0) == 0
-                and verification.get("projection_ok") is False
-            ):
-                candidate.rebuild_projections(reason="startup-auto")
-                verification = candidate.verify()
-                self._last_action = {"status": "auto-rebuilt-projections"}
-            if not verification.get("ok"):
-                raise StorageMigrationError(
-                    f"SQLite 數據完整性或投影校驗未通過：{verification.get('integrity')}"
-                )
-            self.backend = candidate
-            self._last_error = ""
-        except Exception as exc:
-            self.backend = self.json_storage
-            self._last_error = f'SQLite 暫時無法連線使用，已自動降級回 JSON 儲存：{exc}'
-
     @staticmethod
     def _canonical(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -141,18 +103,6 @@ class StorageManager:
     @classmethod
     def _digest(cls, value: Any) -> str:
         return hashlib.sha256(cls._canonical(value).encode("utf-8")).hexdigest()
-
-    def _read_existing_json(self) -> dict[str, Any]:
-        documents: dict[str, Any] = {}
-        for relative in sorted(self.MANAGED_PATHS):
-            path = self.data_root / relative
-            if not path.exists():
-                continue
-            try:
-                documents[relative] = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-                raise StorageMigrationError(f'啟動遷移前無法讀取檔案 {relative}：{exc}') from exc
-        return documents
 
     def _create_backup(self, documents: dict[str, Any]) -> Path:
         stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -186,89 +136,6 @@ class StorageManager:
         for suffix in ("-wal", "-shm"):
             Path(f"{path}{suffix}").unlink(missing_ok=True)
 
-    def migrate_to_sqlite(self) -> dict[str, Any]:
-        with self._lock:
-            if self.mode == "json":
-                raise StorageMigrationError(
-                    '目前配置已鎖死使用 JSON 儲存，請先將 storage_backend 調整為 auto 再操作'
-                )
-            if isinstance(self.backend, SQLiteStorage):
-                verification = self.backend.verify()
-                if verification.get("ok"):
-                    result = {
-                        "status": "already-sqlite",
-                        "backend": "sqlite",
-                        "verification": verification,
-                    }
-                    self._last_action = result
-                    return result
-
-            documents = self._read_existing_json()
-            if not documents:
-                raise StorageMigrationError('未掃描到任何可進行遷移的現有 JSON 存檔數據')
-            backup = self._create_backup(documents)
-            temporary = self.data_root / f".rollpig.db.migrating-{uuid.uuid4().hex}.tmp"
-            self._remove_sqlite_sidecars(temporary)
-            temporary.unlink(missing_ok=True)
-            try:
-                target = self._new_sqlite(temporary)
-                updates = {
-                    self.data_root / relative: value
-                    for relative, value in documents.items()
-                }
-                target.save_json_batch(updates)
-                verification = target.verify()
-                if not verification.get("ok"):
-                    raise StorageMigrationError(
-                        f"SQLite 數據庫完整性校驗不通過：{verification.get('integrity')}"
-                    )
-                expected = {
-                    relative: self._digest(value)
-                    for relative, value in documents.items()
-                }
-                actual = target.document_hashes()
-                mismatched = sorted(
-                    key for key, digest in expected.items() if actual.get(key) != digest
-                )
-                if mismatched:
-                    raise StorageMigrationError(
-                        '數據遷移後的帳目核對不一致：' + ", ".join(mismatched[:8])
-                    )
-                target.checkpoint()
-                self._remove_sqlite_sidecars(temporary)
-                os.replace(temporary, self.database_path)
-                self._remove_sqlite_sidecars(self.database_path)
-                self.backend = self._new_sqlite()
-                final_verification = self.backend.verify()
-                if not final_verification.get("ok"):
-                    raise StorageMigrationError('遷移完成後的正式數據庫未能通過完整性檢查')
-                state = {
-                    "active_backend": "sqlite",
-                    "migrated_at": int(time.time()),
-                    "backup_name": backup.name,
-                    "documents": len(documents),
-                    "schema_version": final_verification.get("schema_version", 0),
-                }
-                self.json_storage.save_json(self.state_path, state)
-                result = {
-                    "status": "migrated",
-                    "backend": "sqlite",
-                    "backup_name": backup.name,
-                    "documents": len(documents),
-                    "verification": final_verification,
-                }
-                self._last_error = ""
-                self._last_action = result
-                return result
-            except Exception as exc:
-                temporary.unlink(missing_ok=True)
-                self._remove_sqlite_sidecars(temporary)
-                self.backend = self.json_storage
-                self._last_error = str(exc)
-                if isinstance(exc, StorageMigrationError):
-                    raise
-                raise StorageMigrationError(f'執行 SQLite 數據遷移時發生異常：{exc}') from exc
-
     def verify(self) -> dict[str, Any]:
         with self._lock:
             if not self.database_path.exists():
@@ -294,48 +161,6 @@ class StorageManager:
                     "database_exists": True,
                     "message": str(exc),
                 }
-
-    def export_json_backup(self) -> dict[str, Any]:
-        with self._lock:
-            if isinstance(self.backend, SQLiteStorage):
-                documents = self.backend.export_documents()
-            else:
-                documents = self._read_existing_json()
-            if not documents:
-                raise StorageMigrationError('目前沒有任何可匯出的存檔數據')
-            stamp = time.strftime("%Y%m%d-%H%M%S")
-            archive = self.export_root / f"rollpig-json-{stamp}.zip"
-            suffix = 0
-            while archive.exists():
-                suffix += 1
-                archive = self.export_root / f"rollpig-json-{stamp}-{suffix}.zip"
-            manifest = {
-                "created_at": int(time.time()),
-                "source_backend": self.backend.backend_name,
-                "documents": {
-                    key: self._digest(value) for key, value in documents.items()
-                },
-            }
-            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
-                for relative, value in sorted(documents.items()):
-                    output.writestr(
-                        relative,
-                        json.dumps(value, ensure_ascii=False, indent=2) + "\n",
-                    )
-                output.writestr(
-                    "manifest.json",
-                    json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-                )
-            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            result = {
-                "status": "exported",
-                "filename": archive.name,
-                "size": archive.stat().st_size,
-                "sha256": digest,
-                "documents": len(documents),
-            }
-            self._last_action = result
-            return result
 
     def rollback_to_json(self) -> dict[str, Any]:
         with self._lock:

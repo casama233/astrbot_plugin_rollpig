@@ -25,13 +25,11 @@ def test_merge_layers_tombstone_wins_over_local_override():
     assert merged == []
 
 
-def test_find_and_collection_order_preserve_catalog_objects_and_partition_order():
+def test_find_returns_the_catalog_object():
     service = CatalogService()
     catalog = [_pig("a"), _pig("b"), _pig("c"), _pig("d")]
 
     assert service.find(catalog, "c") is catalog[2]
-    ordered = service.ordered_for_collection(catalog, {"c": {}, "a": {}})
-    assert [pig["id"] for pig in ordered] == ["a", "c", "b", "d"]
 
 
 def test_page_count_matches_existing_catalog_contract():

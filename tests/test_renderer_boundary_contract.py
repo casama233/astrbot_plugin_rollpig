@@ -53,19 +53,27 @@ def test_renderer_modules_have_no_runtime_or_storage_dependency():
         assert not (forbidden & (names | attrs | imported)), path.name
 
 
-def test_legacy_render_facades_do_not_draw_directly():
-    source = (ROOT / "legacy_main.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
+def test_render_facades_do_not_draw_directly():
+    legacy = ast.parse((ROOT / "legacy_main.py").read_text(encoding="utf-8"))
+    collection = ast.parse(
+        (ROOT / "permanent_collection_feature.py").read_text(encoding="utf-8")
+    )
     expected_delegate = {
         "render_pig_image": "render_pig_card",
-        "render_pigsty_image": "render_pigsty",
         "render_catalog_grid": "render_catalog_grid_image",
         "render_roast_image": "render_roast_card_image",
         "render_weekly_summary": "render_weekly_summary_image",
     }
+    facades = {
+        name: (_method(legacy, "RollPigPlugin", name), delegate)
+        for name, delegate in expected_delegate.items()
+    }
+    facades["render_pigsty_image"] = (
+        _method(collection, "PermanentCollectionMixin", "render_pigsty_image"),
+        "render_pigsty",
+    )
     forbidden_draw_names = {"PILImage", "ImageDraw", "ImageOps", "tempfile"}
-    for method_name, delegate in expected_delegate.items():
-        method = _method(tree, "RollPigPlugin", method_name)
+    for method_name, (method, delegate) in facades.items():
         names = {node.id for node in ast.walk(method) if isinstance(node, ast.Name)}
         calls = {
             node.func.id

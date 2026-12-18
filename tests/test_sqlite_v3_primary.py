@@ -7,12 +7,11 @@ from pathlib import Path
 import pytest
 
 from storage import (
-    JSONStorage,
     SQLitePrimaryStorage,
-    SQLiteStorage,
     StorageManager,
     StorageMigrationError,
 )
+from sqlite_v2_fixture import SQLiteV2Storage
 
 
 def _managed() -> set[str]:
@@ -66,12 +65,16 @@ def test_v3_hot_domain_writes_never_persist_compatibility_documents(tmp_path):
         canonical_id="v2|telegram@bot|user|1",
         username="PigOne",
     )
-    storage.store_ai_roast_copy(
-        pig_id="pig-a",
-        generated_date="2026-08-04",
-        content="只在 SQL",
-        cutoff_date="2026-07-29",
-        through_date="2026-08-04",
+    generation = {
+        "pig_id": "pig-a",
+        "generated_date": "2026-08-04",
+        "owner_token": "owner",
+        "cutoff_date": "2026-07-29",
+        "through_date": "2026-08-04",
+    }
+    storage.claim_ai_roast_generation(**generation, attempted_at=1.0)
+    storage.complete_ai_roast_generation(
+        **generation, content="只在 SQL", completed_at=2.0
     )
     storage.upsert_catalog_override(record={"id": "local", "name": "Local"})
     with storage._connection() as connection:
@@ -216,11 +219,10 @@ def test_v3_refuses_promotion_when_normalized_tables_are_inconsistent(tmp_path):
         },
         "pig_snapshots": {"pig-a": {"id": "pig-a", "name": "A"}},
     }
-    legacy = SQLiteStorage(
+    legacy = SQLiteV2Storage(
         tmp_path / "rollpig.db",
         tmp_path,
         set(StorageManager.MANAGED_PATHS),
-        fallback=JSONStorage(),
     )
     legacy.save_json(tmp_path / "pig_history.json", history)
     with legacy.transaction() as connection:
