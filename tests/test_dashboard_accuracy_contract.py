@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from storage import SQLiteStorage, StorageManager
+from storage import SQLitePrimaryStorage, StorageManager
 
 
 def _pig(pig_id: str) -> dict:
@@ -15,7 +15,7 @@ def _pig(pig_id: str) -> dict:
 
 
 def test_claimed_identity_fragments_do_not_double_count_dashboard(tmp_path):
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
     canonical = "v2|qq@one|user|1"
@@ -59,7 +59,7 @@ def test_claimed_identity_fragments_do_not_double_count_dashboard(tmp_path):
 
 
 def test_claimed_identity_fragments_do_not_distort_deep_analytics(tmp_path):
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db", tmp_path, StorageManager.MANAGED_PATHS
     )
     canonical = "v2|qq@one|user|1"

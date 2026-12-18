@@ -444,10 +444,6 @@ class OvenRefillMixin:
                 max_charges=self.group_roast_max_charges,
                 recovery_seconds=self.group_roast_cooldown_seconds,
             )
-            roast = result.get("roast_state") if isinstance(result, dict) else None
-            if isinstance(roast, dict):
-                with self._data_lock:
-                    self.roast_state = roast
             return bool(isinstance(result, dict) and result.get("increased"))
 
         with self._data_lock:

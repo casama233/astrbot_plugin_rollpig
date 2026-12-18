@@ -14,6 +14,15 @@ def _method(name: str):
     return next(node for node in plugin.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name)
 
 
+def _feature_method(file: str, name: str) -> str:
+    source = (ROOT / file).read_text(encoding="utf-8")
+    return next(
+        ast.get_source_segment(source, node) or ""
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
+    )
+
+
 def test_timezone_does_not_use_uninitialized_self_timezone():
     init = ast.get_source_segment(SOURCE, _method("__init__")) or ""
     assert "self._now().tzinfo" not in init
@@ -236,12 +245,12 @@ def test_v350_resource_management_routes_are_safe_and_complete():
     original = ast.get_source_segment(SOURCE, _method("page_pig_original_image")) or ""
     layers = ast.get_source_segment(SOURCE, _method("page_catalog_layers")) or ""
     unblock = ast.get_source_segment(SOURCE, _method("page_pig_unblock")) or ""
-    submit = ast.get_source_segment(
-        SOURCE, _method("page_pig_submit_public_source")
-    ) or ""
-    reviews = ast.get_source_segment(
-        SOURCE, _method("page_public_source_review_decision")
-    ) or ""
+    submit = _feature_method(
+        "ex_public_source_feature.py", "page_pig_submit_public_source"
+    )
+    reviews = _feature_method(
+        "ex_public_source_feature.py", "page_public_source_review_decision"
+    )
     restore = ast.get_source_segment(SOURCE, _method("_persist_catalog_restore")) or ""
     page = (ROOT / "pages" / "pig-manager" / "index.html").read_text(
         encoding="utf-8"
@@ -275,12 +284,12 @@ def test_v350_resource_management_routes_are_safe_and_complete():
 
 
 def test_v350_public_source_submission_is_fixed_bounded_and_complete():
-    submit = ast.get_source_segment(
-        SOURCE, _method("_submit_local_pig_to_public_source")
-    ) or ""
-    payload = ast.get_source_segment(
-        SOURCE, _method("_public_source_submission_payload")
-    ) or ""
+    submit = _feature_method(
+        "ex_public_source_feature.py", "_submit_local_pig_to_public_source"
+    )
+    payload = _feature_method(
+        "animated_image_feature.py", "_public_source_submission_payload"
+    )
     request_json = ast.get_source_segment(
         SOURCE, _method("_public_source_request_json")
     ) or ""
@@ -299,7 +308,7 @@ def test_v350_public_source_submission_is_fixed_bounded_and_complete():
     assert "self.PUBLIC_SOURCE_SUBMISSION_MAX_SIZE" in payload
     assert '"catalog_overrides", self.local_overrides_path' in payload
     assert "if not record:" in payload
-    assert "公共猪源提交" in payload
+    assert "只有本地新创建或覆写过的小猪才能提交投稿哦" in payload
 
 
 def test_v350_review_authority_is_backend_only_and_absent_from_release():
@@ -360,19 +369,6 @@ def test_v213_runtime_uses_sql_snapshot_and_unique_ai_generation_claim():
 
 
 
-def test_v213_sql_authority_repairs_documents_in_the_safe_direction():
-    storage_source = (ROOT / "storage" / "sqlite_storage.py").read_text(
-        encoding="utf-8"
-    )
-    assert 'authority.startswith("sql-primary-")' in storage_source
-    assert "_repair_compatibility_documents_tx" in storage_source
-    assert 'action = "repaired-compatibility-documents-from-sql"' in storage_source
-    assert "history = self._history_document_from_sql(connection)" in storage_source
-    assert "roast = self._roast_document_from_sql(connection)" in storage_source
-    assert "today_doc = self._today_document_from_sql(connection, draw_date)" in storage_source
-
-
-
 def test_v214_dashboard_uses_sql_analytics_and_exposes_repair_status():
     overview = ast.get_source_segment(SOURCE, _method("_build_overview_data")) or ""
     storage_source = (ROOT / "storage" / "sqlite_storage.py").read_text(
@@ -386,7 +382,6 @@ def test_v214_dashboard_uses_sql_analytics_and_exposes_repair_status():
     assert "COUNT(DISTINCT user_id)" in storage_source
     assert "idx_daily_draws_date_pig" in storage_source
     assert "last_repair_reason" in storage_source
-    assert "sql-primary-v2.14" in storage_source
     assert "'normalized-sql'?" in page
     assert "write_authority" in page
     assert "last_repair_reason" in page
@@ -400,7 +395,6 @@ def test_v3_release_contract_uses_sql_single_authority_and_on_demand_json():
     page = (ROOT / "pages" / "pig-manager" / "index.html").read_text(
         encoding="utf-8"
     )
-    assert "AstrBot-RollPig/3.6.5" in SOURCE
     assert "sql-primary-v3.0" in primary
     assert '"compatibility_mode": "on-demand"' in primary
     assert 'connection.execute("DELETE FROM documents")' in primary

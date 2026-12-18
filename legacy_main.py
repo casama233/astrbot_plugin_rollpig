@@ -32,7 +32,7 @@ from astrbot.core import AstrBotConfig
 from astrbot.core.message.components import At
 
 from PIL import Image as PILImage
-from PIL import ImageDraw, ImageFont, ImageOps
+from PIL import ImageFont, ImageOps
 
 try:
     from .felis_direct_feature import FelisDirectFeature
@@ -62,12 +62,10 @@ try:
     from .renderers import (
         PigCardLayout,
         WeeklyEntry,
-        draw_bold_text as renderer_draw_bold_text,
         fit_card_image as renderer_fit_card_image,
         get_text_size as renderer_get_text_size,
         render_catalog_grid as render_catalog_grid_image,
         render_pig_card,
-        render_pigsty,
         render_roast_card as render_roast_card_image,
         render_weekly_summary as render_weekly_summary_image,
     )
@@ -101,12 +99,10 @@ except ImportError:  # pragma: no cover - direct module loading compatibility
     from renderers import (
         PigCardLayout,
         WeeklyEntry,
-        draw_bold_text as renderer_draw_bold_text,
         fit_card_image as renderer_fit_card_image,
         get_text_size as renderer_get_text_size,
         render_catalog_grid as render_catalog_grid_image,
         render_pig_card,
-        render_pigsty,
         render_roast_card as render_roast_card_image,
         render_weekly_summary as render_weekly_summary_image,
     )
@@ -170,11 +166,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
         "analysis": '食槽被舔得锃亮，今天的小猪早就被神秘力量连夜打包端走啦。',
     }
     GROUP_ROAST_COOLDOWN_SECONDS = 8 * 60 * 60
-    USER_AGENT = (
-        "AstrBot-RollPig/3.6.5 (+https://github.com/casama233/astrbot_plugin_rollpig)"
-    )
-    # 管理页静态资源本次未变更，继续复用已验证的 3.1.2 缓存版本。
-    UI_ASSET_VERSION = "3.2.0"
     UI_ASSET_MAX_FILE_BYTES = 512 * 1024
     UI_ASSET_MAX_TOTAL_BYTES = 768 * 1024
     UI_ASSET_FILES = (
@@ -410,7 +401,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
         self._pighub_thumbnail_failures: dict[str, float] = {}
         self._resource_sync_lock = asyncio.Lock()
         self._pighub_lock = asyncio.Lock()
-        self._public_source_submit_lock = asyncio.Lock()
         self._daily_draw_lock = asyncio.Lock()
         self._ai_roast_copy_locks: dict[str, asyncio.Lock] = {}
         self._pig_image_repair_locks: dict[str, asyncio.Lock] = {}
@@ -806,9 +796,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
                 kind=kind,
                 accepted_claims=self._identity_candidates(namespaced),
             )
-            history = result.get("history")
-            if isinstance(history, dict):
-                self.history = history
             return str(result.get("storage_key") or namespaced)
         with self._data_lock:
             claims_root = self.history.setdefault("identity_claims", {})
@@ -977,26 +964,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
         logger.warning(f"未找到{purpose}字体，使用默认字体")
         return ImageFont.load_default()
 
-    def _init_regular_font(self) -> ImageFont.FreeTypeFont | None:
-        """Prefer an optional custom font, then the shipped Chinese font."""
-        return self._load_font(
-            [self.font_dir / "可爱字体.ttf", self.font_dir / "荆南麦圆体.otf"],
-            self.DESC_FONT_SIZE, '常规字重',
-        )
-
-    def _init_bold_font(self) -> ImageFont.FreeTypeFont | None:
-        return self._load_font(
-            [self.font_dir / "荆南麦圆体.otf"], self.NAME_FONT_SIZE, '加粗字重',
-        )
-
-    def _init_traditional_font(self) -> ImageFont.FreeTypeFont | None:
-        # The large optional font is absent from release packages. Never turn
-        # that absence into Pillow's Latin-only default instead of Chinese.
-        optional = self.font_dir / "HanyiYongZiXiaoXiongMaoFan.ttf"
-        if optional.is_file():
-            return self._load_font([optional], self.DESC_FONT_SIZE, '繁体备选字体')
-        return self.font_regular
-
     def _ai_copy_font(self, _text: str, size: int) -> ImageFont.FreeTypeFont:
         """AI 文案统一使用完整繁体字库，加载失败才回退常规字体。"""
         primary = self.font_regular.font_variant(size=size)
@@ -1058,17 +1025,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
             "roast_title": (169, 72, 49),
             "roast_body": (128, 89, 77),
         }
-
-    def _draw_bold_text(
-        self,
-        draw: ImageDraw.ImageDraw,
-        pos: tuple,
-        text: str,
-        font: ImageFont.FreeTypeFont,
-        fill: tuple,
-    ):
-        """Compatibility facade for the shared synthetic-bold primitive."""
-        renderer_draw_bold_text(draw, pos, text, font, fill)
 
     def load_json(self, path: Path, default):
         """Compatibility facade for the configured storage backend."""
@@ -1598,29 +1554,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
         state = self._cloud_state()
         return bool(str(state.get("resource_version") or "")) and self._load_cloud_pigs() is None
 
-    async def _background_resource_sync(self):
-        try:
-            damaged_cache = self._cloud_cache_needs_repair()
-            await asyncio.sleep(5 if damaged_cache else random.randint(30, 120))
-            while True:
-                try:
-                    state = self._cloud_state()
-                    due = time.time() - float(state.get("synced_at") or 0)
-                    if self._cloud_cache_needs_repair():
-                        logger.warning("检测到云资源缓存不完整，立即尝试原子重新同步")
-                        await self.sync_cloud_resources(force=True)
-                    elif due >= self.resource_sync_interval_hours * 3600:
-                        await self.sync_cloud_resources()
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    logger.warning(f"今日小猪云资源后台同步失败，继续使用现有资源：{exc}")
-                await asyncio.sleep(
-                    min(3600, self.resource_sync_interval_hours * 3600)
-                )
-        except asyncio.CancelledError:
-            pass
-
     def _normalise_pighub_item(self, raw) -> dict | None:
         if not isinstance(raw, dict):
             return None
@@ -1765,39 +1698,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
             chunks.append(chunk)
         return b"".join(chunks)
 
-    def _public_source_submission_payload(self, pig_id: str) -> tuple[dict, bytes]:
-        """Resolve one local override to the complete public-source payload."""
-        with self._data_lock:
-            overrides = self._validate_pig_records(
-                self._runtime_document(
-                    "catalog_overrides", self.local_overrides_path, []
-                )
-            )
-            record = next(
-                (dict(item) for item in overrides if item["id"] == pig_id), None
-            )
-            if not record:
-                raise ValueError('只有本地新捏或修改过的小猪，才允许往公共猪源提交')
-            path = self.find_image_file(pig_id)
-            if not path or not path.is_file():
-                raise ValueError('这只本地小猪光秃秃的，没有可提交的配图')
-            raw = path.read_bytes()
-        if not raw:
-            raise ValueError('小猪图片是空的，啥也没传上来')
-        if len(raw) > self.PUBLIC_SOURCE_SUBMISSION_MAX_SIZE:
-            raise ValueError('投稿给公共猪源的图片太胖了，不能超过 10MB')
-        with PILImage.open(io.BytesIO(raw)) as source:
-            method = getattr(PILImage, "Resampling", PILImage).LANCZOS
-            normalized = ImageOps.fit(
-                ImageOps.exif_transpose(source).convert("RGBA"), (512, 512), method
-            )
-            output = io.BytesIO()
-            normalized.save(output, "PNG", optimize=True)
-            raw = output.getvalue()
-        if len(raw) > self.PUBLIC_SOURCE_SUBMISSION_MAX_SIZE:
-            raise ValueError('图片压制转换后还是超重，超过了 10MB 的投稿红线')
-        return record, raw
-
     def _public_source_admin_token(self) -> str:
         try:
             if self.public_source_admin_token_path.stat().st_size > 512:
@@ -1856,45 +1756,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
                     raise ValueError('公共猪源返回了一个莫名其妙的无效状态')
                 data = body.get("data")
                 return data if isinstance(data, dict) else {"items": data or []}
-
-    async def _submit_local_pig_to_public_source(self, pig_id: str) -> dict:
-        record, raw = await asyncio.to_thread(
-            self._public_source_submission_payload, pig_id
-        )
-        payload = {
-            "record": {
-                key: str(record.get(key) or "")
-                for key in ("id", "name", "description", "analysis")
-            },
-            "image": base64.b64encode(raw).decode("ascii"),
-        }
-        async with self._public_source_submit_lock:
-            return await self._public_source_request_json(
-                "POST", "/submissions", payload=payload
-            )
-
-    async def _public_source_review_image_payload(self, submission_id: str) -> dict:
-        if not re.fullmatch(r"[0-9a-f]{32}", submission_id):
-            raise ValueError('这个投稿 ID 不对劲，查无此猪')
-        url = (
-            self.PUBLIC_SOURCE_API_URL
-            + f"/admin/submissions/{submission_id}/image"
-        )
-        async with self._new_http_client(
-            follow_redirects=False,
-            request_timeout=30,
-            extra_headers=self._public_source_headers(admin=True),
-        ) as client:
-            async with client.stream("GET", url) as response:
-                raw = await self._read_response_limited(
-                    response, self.PUBLIC_SOURCE_SUBMISSION_MAX_SIZE
-                )
-                if response.status_code < 200 or response.status_code >= 300:
-                    raise ValueError('公共猪源的投稿图片读取卡壳了')
-        return {
-            "mime_type": "image/png",
-            "base64": base64.b64encode(raw).decode("ascii"),
-        }
 
     def _pighub_thumbnail_path(self, image_url: str) -> Path:
         """将可信 URL 映射为固定文件名，避免把远端路径写入本地文件系统。"""
@@ -2296,14 +2157,11 @@ class RollPigPlugin(FelisDirectFeature, Star):
         if not username:
             return
         if getattr(self.storage, "supports_domain_writes", False):
-            result = self.storage.remember_identity_alias(
+            self.storage.remember_identity_alias(
                 namespace=self._platform_namespace(event),
                 canonical_id=canonical_id,
                 username=username,
             )
-            history = result.get("history")
-            if isinstance(history, dict):
-                self.history = history
             return
         with self._data_lock:
             bucket = self._telegram_alias_bucket(event, create=True)
@@ -2610,9 +2468,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
                 max_charges=self.group_roast_max_charges,
                 recovery_seconds=self.group_roast_cooldown_seconds,
             )
-            roast_state = result.get("roast_state")
-            if isinstance(roast_state, dict):
-                self.roast_state = roast_state
             return dict(result)
 
         key = f"{group_id}:{storage_actor}"
@@ -2685,9 +2540,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
                 user_id=storage_id,
                 cutoff_date=cutoff,
             )
-            roast_state = result.get("roast_state")
-            if isinstance(roast_state, dict):
-                self.roast_state = roast_state
             return int(result.get("count", 0) or 0)
         key = self._roast_count_key(draw_date, group_id, storage_id)
         with self._data_lock:
@@ -2917,9 +2769,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
                 actor_id=storage_actor,
                 cutoff_date=cutoff,
             )
-            roast_state = result.get("roast_state")
-            if isinstance(roast_state, dict):
-                self.roast_state = roast_state
             return bool(result.get("consumed"))
         key = f"{draw_date}:{storage_actor}"
         with self._data_lock:
@@ -3087,9 +2936,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
                     cutoff_date=cutoff,
                     through_date=today,
                 )
-                document = claimed.get("ai_roast_copies")
-                if isinstance(document, dict):
-                    self.ai_roast_copies = document
                 recent = claimed.get("copies")
                 recent = recent if isinstance(recent, dict) else {}
                 if str(claimed.get("status")) == "ready" and today in recent:
@@ -3110,9 +2956,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
                     cutoff_date=cutoff,
                     through_date=today,
                 )
-                document = completed.get("ai_roast_copies")
-                if isinstance(document, dict):
-                    self.ai_roast_copies = document
                 if generated and str(completed.get("status")) == "ready":
                     return self._select_ai_bundle(event, completed.get("content") or generated)
                 recent = completed.get("copies")
@@ -3502,45 +3345,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
         """Compatibility facade for the shared card-image primitive."""
         return renderer_fit_card_image(path, size)
 
-    def render_pigsty_image(self, user_id: str, page: int) -> tuple[Path, int]:
-        """Prepare collection reads, then delegate permanent-catalog drawing."""
-        user = self._get_user_collection(user_id)
-        if not isinstance(user, dict):
-            user = {}
-        unlocked = user.get("pigs", {})
-        if not isinstance(unlocked, dict):
-            unlocked = {}
-        ordered_pigs = self.catalog_service.ordered_for_collection(
-            self.pig_list, unlocked
-        )
-        favorite_id = ""
-        favorite_count = 0
-        for item_id, record in unlocked.items():
-            if not isinstance(record, dict):
-                continue
-            count = int(record.get("count", 0) or 0)
-            if count > favorite_count:
-                favorite_id, favorite_count = str(item_id), count
-        favorite = (
-            self.catalog_service.find(self.pig_list, favorite_id)
-            if favorite_id
-            else None
-        )
-        favorite_name = str(favorite.get("name")) if favorite else "暂无"
-        return render_pigsty(
-            catalog=self.pig_list,
-            user=user,
-            ordered_pigs=ordered_pigs,
-            favorite_name=favorite_name,
-            page=page,
-            total_pages=self.catalog_service.page_count(self.pig_list),
-            page_size=self.CATALOG_PAGE_SIZE,
-            palette=self._image_palette(),
-            font_bold=self.font_bold,
-            font_regular=self.font_regular,
-            image_resolver=self.find_image_file,
-        )
-
     def render_catalog_grid(
         self, pigs: list[dict], title: str, subtitle: str
     ) -> Path:
@@ -3763,44 +3567,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
             return
         if pig_to_send:
             await self.send_rendered_pig(event, pig_to_send, send_user_id)
-
-    async def my_pigsty(self, event: AstrMessageEvent, args: str = ""):
-        """查看永久解锁的小猪图鉴，可附带页码。"""
-        self._claim_command_event(event)
-        page = 1
-        raw = str(args or "").strip()
-        if raw:
-            try:
-                page = int(raw.split()[0])
-            except ValueError:
-                await event.send(
-                    event.plain_result('页码输入有误，正确姿势：/我的猪圈 2')
-                )
-                return
-        total_pages = self.catalog_service.page_count(self.pig_list)
-        if page < 1 or page > total_pages:
-            await event.send(
-                event.plain_result(f'有效页码区间为 1-{total_pages}。')
-            )
-            return
-        output = None
-        try:
-            output, _ = await asyncio.to_thread(
-                self.render_pigsty_image, self._event_sender_id(event), page
-            )
-            await event.send(event.image_result(str(output.absolute())))
-        except Exception as exc:
-            logger.error(f"生成我的猪圈失败：{exc}", exc_info=True)
-            user = self._get_user_collection(self._event_sender_id(event))
-            unlocked = len(user.get("pigs", {}))
-            await event.send(
-                event.plain_result(
-                    f'【我的猪圈】收集进度 {unlocked}/{len(self.pig_list)}，但图鉴海报绘制失败，请查看后台日志。'
-                )
-            )
-        finally:
-            if output:
-                output.unlink(missing_ok=True)
 
     async def yesterday_pig(self, event: AstrMessageEvent):
         """查看昨天抽到的小猪。"""
@@ -4287,43 +4053,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
         if len(raw) > 10 * 1024 * 1024:
             raise ValueError('原图体积超标啦，不能超过 10MB 哦')
         return self._normalise_image_bytes(raw)
-
-    def _normalise_image_bytes(self, raw: bytes) -> bytes:
-        """上传与 PigHub 导入共用同一套 512×512 图片规范。"""
-        try:
-            with PILImage.open(io.BytesIO(raw)) as source:
-                source.verify()
-            with PILImage.open(io.BytesIO(raw)) as source:
-                source = ImageOps.exif_transpose(source)
-                width, height = source.size
-                if width > 8192 or height > 8192 or width * height > 25_000_000:
-                    raise ValueError('图片分辨率太夸张了，最大只支持 8192×8192')
-                method = getattr(PILImage, "Resampling", PILImage).LANCZOS
-                normalized = ImageOps.fit(source.convert("RGBA"), (512, 512), method)
-                output = io.BytesIO()
-                normalized.save(output, "PNG", optimize=True)
-                return output.getvalue()
-        except ValueError:
-            raise
-        except Exception as exc:
-            raise ValueError('图片读取失败，请乖乖上传 PNG/JPG/WEBP/GIF 格式') from exc
-
-    def _write_custom_image(self, pig_id: str, data: bytes):
-        target = self.custom_image_dir / f"{pig_id}.png"
-        with tempfile.NamedTemporaryFile(
-            "wb",
-            dir=self.custom_image_dir,
-            prefix=f".{pig_id}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp.write(data)
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(target)
-        for ext in self.IMAGE_EXTENSIONS:
-            old = self.custom_image_dir / f"{pig_id}.{ext}"
-            if old != target:
-                old.unlink(missing_ok=True)
 
     def _snapshot_custom_images(self, pig_id: str) -> dict[str, bytes]:
         """Capture the current custom-image set for compensating rollback."""
@@ -5275,35 +5004,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
             logger.error(f"今日小猪管理页取消屏蔽失败：{exc}", exc_info=True)
             return self._jsonify({"status": "error", "message": '解封没成功，这只小猪还待在黑名单里'})
 
-    async def page_pig_submit_public_source(self):
-        """管理面板：明确确认后提交完整本地小猪到自建公共源审核。"""
-        try:
-            payload = await request.json(default={})
-            if not self._is_authorized_write_request(request, payload):
-                return self._jsonify(
-                    {"status": "error", "message": '访问来源异常或校验令牌已失效'}
-                )
-            if not isinstance(payload, dict) or payload.get("confirm") is not True:
-                raise ValueError('投递前请确认：小猪的完整档案和照片都会向所有玩家公开展示')
-            pig_id = str(payload.get("id") or "").strip()
-            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", pig_id):
-                raise ValueError('这只小猪的编号格式不对，系统无法识别')
-            result = await self._submit_local_pig_to_public_source(pig_id)
-            logger.info(f"管理页已提交小猪到 AstrBot 公共猪源审核：{pig_id}")
-            return self._jsonify(
-                {"status": "ok", "message": result["message"], "data": result}
-            )
-        except ValueError as exc:
-            return self._jsonify({"status": "error", "message": str(exc)})
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
-            logger.warning(f"AstrBot 公共猪源投稿网络失败：{exc}")
-            return self._jsonify(
-                {"status": "error", "message": '通往公共猪圈的信号中断了，请稍后再试'}
-            )
-        except Exception as exc:
-            logger.error(f"提交小猪到公共猪源失败：{exc}", exc_info=True)
-            return self._jsonify({"status": "error", "message": '向公共猪圈投递小猪失败了'})
-
     async def _official_public_source_snapshot(self, *, force: bool = False) -> dict:
         """Load a short-lived, validated snapshot of the official public source."""
         now = time.monotonic()
@@ -5523,40 +5223,6 @@ class RollPigPlugin(FelisDirectFeature, Star):
         except (httpx.TimeoutException, httpx.TransportError):
             return self._jsonify(
                 {"status": "error", "message": '投稿小猪的预览图暂时加载不出来'}
-            )
-
-    async def page_public_source_review_decision(self):
-        """Approve or reject a review through the fixed service endpoint."""
-        try:
-            payload = await request.json(default={})
-            if not self._is_authorized_write_request(request, payload):
-                return self._jsonify(
-                    {"status": "error", "message": '访问来源异常或校验令牌已失效'}
-                )
-            if not isinstance(payload, dict) or payload.get("confirm") is not True:
-                raise ValueError('提交审核结果前，请先勾选确认框')
-            submission_id = str(payload.get("id") or "").strip()
-            decision = str(payload.get("decision") or "").strip()
-            note = str(payload.get("note") or "").strip()[:300]
-            if not re.fullmatch(r"[0-9a-f]{32}", submission_id):
-                raise ValueError('无效的投稿记录 ID')
-            if decision not in {"approve", "reject"}:
-                raise ValueError('提交的审核操作指令无效')
-            data = await self._public_source_request_json(
-                "POST",
-                f"/admin/submissions/{submission_id}/review",
-                payload={"decision": decision, "note": note},
-                admin=True,
-            )
-            logger.info(f"公共猪源投稿已{decision}：{submission_id}")
-            return self._jsonify(
-                {"status": "ok", "message": data.get("message", "审核完成"), "data": data}
-            )
-        except ValueError as exc:
-            return self._jsonify({"status": "error", "message": str(exc)})
-        except (httpx.TimeoutException, httpx.TransportError):
-            return self._jsonify(
-                {"status": "error", "message": '公共猪圈的审核后台暂时无法连接'}
             )
 
     async def page_update_status(self):

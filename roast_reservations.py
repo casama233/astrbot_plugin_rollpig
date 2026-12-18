@@ -126,26 +126,6 @@ def create_or_join_reservation(
     return {"status": "joined", "reservation": dict(row)}
 
 
-def remove_reservation(
-    state: dict[str, Any], draw_date: str, group_id: str, target_id: str
-) -> bool:
-    dates = state.get("reservations", {})
-    if not isinstance(dates, dict):
-        return False
-    groups = dates.get(str(draw_date))
-    if not isinstance(groups, dict):
-        return False
-    targets = groups.get(str(group_id))
-    if not isinstance(targets, dict) or str(target_id) not in targets:
-        return False
-    targets.pop(str(target_id), None)
-    if not targets:
-        groups.pop(str(group_id), None)
-    if not groups:
-        dates.pop(str(draw_date), None)
-    return True
-
-
 def resolve_reservation(
     state: dict[str, Any],
     *,

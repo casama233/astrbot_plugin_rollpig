@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import datetime
-import ipaddress
 import re
 from typing import Any, Mapping
 
@@ -62,11 +61,6 @@ def namespace_identity(platform: str, kind: str, value: str) -> str:
     if kind not in {"user", "group"}:
         raise ValueError("kind must be user or group")
     return f"v2|{safe_platform}|{kind}|{raw}"
-
-
-def is_public_ip(value: str) -> bool:
-    ip = ipaddress.ip_address(value)
-    return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
 
 
 _SPECIAL_HUMAN_IDS = frozenset({"human"})
@@ -152,4 +146,3 @@ def consecutive_duplicate_day_streak(
         cursor -= datetime.timedelta(days=1)
 
     return streak
-

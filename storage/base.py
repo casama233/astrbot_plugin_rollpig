@@ -58,9 +58,6 @@ class StorageBackend(ABC):
     def remember_identity_alias(self, **kwargs: Any) -> dict[str, Any]:
         raise NotImplementedError
 
-    def consume_roast_cooldown(self, **kwargs: Any) -> dict[str, Any]:
-        raise NotImplementedError
-
     def consume_roast_charge(self, **kwargs: Any) -> dict[str, Any]:
         raise NotImplementedError
 
@@ -71,12 +68,6 @@ class StorageBackend(ABC):
         raise NotImplementedError
 
     def consume_daily_backdoor(self, **kwargs: Any) -> dict[str, Any]:
-        raise NotImplementedError
-
-    def get_ai_roast_copies(self, **kwargs: Any) -> dict[str, Any]:
-        raise NotImplementedError
-
-    def store_ai_roast_copy(self, **kwargs: Any) -> dict[str, Any]:
         raise NotImplementedError
 
     def upsert_catalog_override(self, **kwargs: Any) -> dict[str, Any]:

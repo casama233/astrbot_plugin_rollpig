@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import sqlite3
 
-from storage import SQLiteStorage, StorageManager
+from sqlite_v2_fixture import SQLiteV2Storage
+from storage import SQLitePrimaryStorage, StorageManager
 
 
 def test_json_projection_derives_new_unlock_from_first_unlocked(tmp_path):
@@ -43,12 +44,12 @@ def test_json_projection_derives_new_unlock_from_first_unlocked(tmp_path):
             "eaten": {"id": "eaten", "name": "吃掉了"},
         },
     }
-    storage = SQLiteStorage(
+    storage = SQLitePrimaryStorage(
         tmp_path / "rollpig.db",
         tmp_path,
         StorageManager.MANAGED_PATHS,
     )
-    storage.save_json(tmp_path / "pig_history.json", history)
+    storage.import_legacy_documents({"pig_history.json": history})
 
     with storage._connection() as connection:
         rows = connection.execute(
@@ -121,7 +122,7 @@ def test_schema_v4_backfills_existing_zero_unlock_flags(tmp_path):
             (user_id,),
         )
 
-    storage = SQLiteStorage(database, tmp_path, StorageManager.MANAGED_PATHS)
+    storage = SQLiteV2Storage(database, tmp_path, StorageManager.MANAGED_PATHS)
     with storage._connection() as connection:
         flags = connection.execute(
             "SELECT draw_date, was_new_unlock FROM daily_draws ORDER BY draw_date"
