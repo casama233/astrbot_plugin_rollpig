@@ -94,11 +94,7 @@ class ExAdminMixin:
             return
         try:
             payload = self.load_json(path, {})
-            pig_ids = {
-                str(item.get("id") or "")
-                for item in getattr(self, "pig_list", [])
-                if isinstance(item, dict)
-            }
+            pig_ids = {str(item.get("id") or "") for item in self._ex_source_pigs()}
             variants = validate_ex_variants(
                 payload,
                 pig_ids,
@@ -299,11 +295,7 @@ class ExAdminMixin:
     def _validated_local_variant_state(
         self, variants: dict[str, dict[int, dict[str, str]]]
     ) -> dict[str, dict[int, dict[str, str]]]:
-        pig_ids = {
-            str(item.get("id") or "")
-            for item in getattr(self, "pig_list", [])
-            if isinstance(item, dict)
-        }
+        pig_ids = {str(item.get("id") or "") for item in self._ex_source_pigs()}
         return validate_ex_variants(
             serialize_ex_variants(variants),
             pig_ids,
