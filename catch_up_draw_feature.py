@@ -105,13 +105,16 @@ class CatchUpDrawMixin:
             caught, complete = await asyncio.to_thread(self._draw_missed_days, user_id)
         for day, pig, is_new in caught:
             result = "✨ 新猪入圈！" if is_new else "🔁 再次相遇，EX 进度 +1"
-            await self.send_rendered_pig(
-                event,
-                pig,
-                user_id,
-                intro=f"📮 补签 {day.month}月{day.day}日：{result}",
-                fallback_title=self.CATCH_UP_TITLE,
-            )
+            try:
+                await self.send_rendered_pig(
+                    event,
+                    pig,
+                    user_id,
+                    intro=f"📮 补签 {day.month}月{day.day}日：{result}",
+                    fallback_title=self.CATCH_UP_TITLE,
+                )
+            except Exception:  # The draw is saved; still show the remaining pigs.
+                logger.exception("补签小猪发送失败")
         if not complete:
             await event.send(event.plain_result("🐽 补签没能全部完成，稍后再发一次就会接着补。"))
         elif not caught:

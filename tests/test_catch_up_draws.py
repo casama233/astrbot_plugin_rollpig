@@ -246,6 +246,40 @@ def test_an_earlier_day_never_rewinds_the_last_meeting(make):
     assert (record["last_drawn"], record["count"]) == (_day(0), 3)
 
 
+def test_unlock_bookkeeping_survives_drawing_today_first(tmp_path):
+    plugin = _Plugin(tmp_path, "auto")
+    plugin.draw(9)
+    plugin.roll()
+    plugin.pig_list = [PIGS[1]]
+    plugin.make_up()
+
+    def unlocks():
+        daily = plugin.storage.export_documents()["pig_history.json"]["daily"]
+        return {day: (item["draws"], item["new_unlocks"]) for day, item in daily.items()}
+
+    expected = {_day(9): (1, 1), _day(2): (1, 0), _day(1): (1, 0), _day(0): (1, 1)}
+    assert unlocks() == expected
+    assert plugin.storage.rebuild_projections(reason="test")["ok"] is True
+    assert plugin.storage.verify()["ok"] is True
+    assert unlocks() == expected
+
+
+def test_one_failed_card_does_not_hide_the_other_pigs(make, monkeypatch):
+    plugin = make()
+    plugin.draw(9)
+    send, calls = plugin.send_rendered_pig, []
+
+    async def flaky(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise OSError("adapter down")
+        return await send(*args, **kwargs)
+
+    monkeypatch.setattr(plugin, "send_rendered_pig", flaky)
+    assert len(plugin.make_up()) == 1
+    assert len(calls) == 2
+
+
 def test_the_card_still_arrives_if_the_reminder_cannot_be_read(make, monkeypatch):
     plugin = make()
     monkeypatch.setattr(plugin, "_missed_days", lambda user_id: 1 / 0)
