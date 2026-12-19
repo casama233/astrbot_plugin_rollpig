@@ -89,6 +89,19 @@ def test_regular_public_source_submission_uses_rights_v3():
     assert app.sent["payload"]["record"]["id"] == "rights-pig"
 
 
+def test_the_same_pig_cannot_be_submitted_twice_at_once():
+    app = _Harness()
+    with app._submitting_to_public_source("rights-pig"):
+        with app._submitting_to_public_source("other-pig"):
+            with pytest.raises(ValueError, match="正在投稿"):
+                with app._submitting_to_public_source("rights-pig"):
+                    pass
+    with pytest.raises(RuntimeError), app._submitting_to_public_source("rights-pig"):
+        raise RuntimeError("network down")
+    with app._submitting_to_public_source("rights-pig"):
+        pass
+
+
 def test_license_and_explicit_permission_fail_closed_without_evidence():
     with pytest.raises(ValueError):
         _Harness._normalize_public_source_rights(_rights(basis="license"))

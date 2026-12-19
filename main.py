@@ -178,8 +178,8 @@ class RollPigPlugin(
         return await super().rollpig_help(event)
 
     @filter.command('今日小猪', alias={'今日小豬', '今天是什么小猪', '今天是什麼小豬', '抽小猪', '抽小豬', '我的小猪', '我的小豬', 'rollpig'}, priority=1000)
-    async def roll_pig(self, event: AstrMessageEvent):
-        return await super().roll_pig(event)
+    async def roll_pig(self, event: AstrMessageEvent, args: GreedyStr):
+        return await super().roll_pig(event, args)
 
     @filter.command('我的猪圈', alias={'我的豬圈', '小猪图鉴', '小豬圖鑑', '猪圈', '豬圈'}, priority=1000)
     async def my_pigsty(self, event: AstrMessageEvent, args: str=''):

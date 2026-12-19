@@ -57,6 +57,7 @@ class HelpFeatureMixin:
             enable_ai_roast_copy=bool(getattr(self, "enable_ai_roast_copy", False)),
             enable_daily_report=bool(getattr(self, "enable_daily_report", True)),
             enable_weekly_tabloid=bool(getattr(self, "enable_weekly_tabloid", False)),
+            enable_catch_up=bool(self._catch_up_day_limit()),
             daily_report_auto_send=bool(
                 getattr(self, "daily_report_auto_send", True)
             ),

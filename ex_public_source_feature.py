@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import re
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from astrbot.api import logger
@@ -29,6 +30,7 @@ class ExPublicSourceMixin(_LegacyExPublicSourceMixin):
     PUBLIC_SOURCE_RIGHTS_ATTRIBUTION_MAX = 600
     PUBLIC_SOURCE_RIGHTS_NOTES_MAX = 1200
     PUBLIC_SOURCE_REVIEW_NOTE_MAX = 600
+    _submitting_pigs: frozenset[str] = frozenset()
     USER_AGENT = (
         "AstrBot-RollPig/3.11.7 "
         "(+https://github.com/casama233/astrbot_plugin_rollpig)"
@@ -134,6 +136,17 @@ class ExPublicSourceMixin(_LegacyExPublicSourceMixin):
             "attestation": True,
         }
 
+    @contextmanager
+    def _submitting_to_public_source(self, pig_id: str):
+        """Reject a second submission of the same pig while one is in flight."""
+        if pig_id in self._submitting_pigs:
+            raise ValueError('这只小猪正在投稿，等这次送完再试')
+        self._submitting_pigs |= {pig_id}
+        try:
+            yield
+        finally:
+            self._submitting_pigs -= {pig_id}
+
     async def _submit_local_pig_to_public_source(
         self, pig_id: str, rights: dict
     ) -> dict:
@@ -170,7 +183,8 @@ class ExPublicSourceMixin(_LegacyExPublicSourceMixin):
             if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", pig_id):
                 raise ValueError('翻遍了猪圈也没对上这只小猪的编号')
             rights = self._normalize_public_source_rights(payload.get("rights"))
-            result = await self._submit_local_pig_to_public_source(pig_id, rights)
+            with self._submitting_to_public_source(pig_id):
+                result = await self._submit_local_pig_to_public_source(pig_id, rights)
             logger.info(
                 f"管理页已按 rights-v3 提交小猪到 AstrBot 公共猪源审核：{pig_id}"
             )
@@ -231,7 +245,8 @@ class ExPublicSourceMixin(_LegacyExPublicSourceMixin):
             if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", pig_id):
                 raise ValueError('这只小猪的档案编号没对上，查无此猪')
             rights = self._normalize_public_source_rights(payload.get("rights"))
-            result = await self._submit_local_ex_to_public_source(pig_id, rights)
+            with self._submitting_to_public_source(pig_id):
+                result = await self._submit_local_ex_to_public_source(pig_id, rights)
             logger.info(
                 f"管理页已按 rights-v3 提交小猪及 EX 差分到公共猪源审核：{pig_id}"
             )

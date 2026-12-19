@@ -1919,7 +1919,7 @@ class RollPigPlugin(FelisDirectFeature, Star):
                     "count": 0,
                 },
             )
-            record["last_drawn"] = draw_date
+            record["last_drawn"] = max(str(record.get("last_drawn") or ""), draw_date)
             record["count"] = int(record.get("count", 0)) + 1
             user["total_draws"] = int(user.get("total_draws", 0)) + 1
             user["active_days"] = int(user.get("active_days", 0)) + 1
@@ -3296,9 +3296,9 @@ class RollPigPlugin(FelisDirectFeature, Star):
         )
 
     def find_image_file(
-        self, pig_id: str, ex_level: int | None = None
+        self, pig_id: str, ex_level: int | None = None, *, optional: bool = False
     ) -> Path | None:
-        """Resolve the effective image through the resource read boundary."""
+        """Resolve the effective image; ``optional`` marks a miss as expected."""
         resolver = getattr(self, "_ex_variant_image_path", None)
         path = self.resource_read_service.find_image(
             pig_id,
@@ -3316,7 +3316,8 @@ class RollPigPlugin(FelisDirectFeature, Star):
         if path:
             logger.debug(f"找到的小猪图片文件：{path.absolute()}")
             return path
-        logger.warning(f"未找到小猪ID {pig_id} 对应的图片文件")
+        if not optional:
+            logger.warning(f"未找到小猪ID {pig_id} 对应的图片文件")
         return None
 
     def render_pig_image(self, pig_data: dict) -> Path | None:
@@ -3790,14 +3791,8 @@ class RollPigPlugin(FelisDirectFeature, Star):
         except ValueError:
             return False
 
-        # Avoid warning-only find_image_file calls while merely probing for repair.
-        for ext in self.IMAGE_EXTENSIONS:
-            if (self.custom_image_dir / f"{pig_id}.{ext}").exists():
-                return False
-        for directory in (self.resource_active_dir / "images", self.image_dir):
-            for ext in self.IMAGE_EXTENSIONS:
-                if (directory / f"{pig_id}.{ext}").exists():
-                    return False
+        if self.find_image_file(pig_id, optional=True):
+            return False
 
         lock = self._pig_image_repair_locks.setdefault(pig_id, asyncio.Lock())
         async with lock:
@@ -4020,8 +4015,8 @@ class RollPigPlugin(FelisDirectFeature, Star):
             "png": base64.b64encode(output.getvalue()).decode("ascii"),
         }
 
-    def _thumbnail_pixels(self, pig_id: str) -> dict:
-        path = self.find_image_file(pig_id)
+    def _thumbnail_pixels(self, pig_id: str, *, optional: bool = False) -> dict:
+        path = self.find_image_file(pig_id, optional=optional)
         if not path:
             return {}
         modified = path.stat().st_mtime_ns
@@ -4245,7 +4240,7 @@ class RollPigPlugin(FelisDirectFeature, Star):
                 item["id"] = pig_id
                 item.update(
                     {
-                        "thumbnail": self._thumbnail_pixels(pig_id),
+                        "thumbnail": self._thumbnail_pixels(pig_id, optional=True),
                         "base_exists": pig_id in base_map,
                     }
                 )
