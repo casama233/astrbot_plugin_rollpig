@@ -1,4 +1,4 @@
-"""Returning players fill recent gaps without faking attendance."""
+"""Players make up for recent gaps on request, without faking attendance."""
 from __future__ import annotations
 
 import ast
@@ -112,7 +112,10 @@ class _Base:
     async def roll_pig(self, event):
         if not self.mentions and not self._has_draw_record(("u",), TODAY):
             self.draw(0, pig=PIGS[1])
-        await event.send("card")
+        await self.send_rendered_pig(event, PIGS[1], (self.mentions or ["u"])[0])
+
+    async def send_rendered_pig(self, event, pig, user_id, intro="", fallback_title=""):
+        await event.send((fallback_title, pig["id"], intro))
 
     def _dashboard_logical_users(self):
         return self.history["users"]
@@ -125,14 +128,17 @@ class _Plugin(ActiveCollectionMetricsMixin, CatchUpDrawMixin, _Base):
     def days(self):
         return [o for o in range(12) if self._has_draw_record(("u",), TODAY - datetime.timedelta(days=o))]
 
-    def roll(self):
+    def make_up(self):
+        return self.roll("補簽")
+
+    def roll(self, args=""):
         sent = []
 
         async def send(value):
             sent.append(value)
 
         event = types.SimpleNamespace(send=send, plain_result=str)
-        asyncio.run(self.roll_pig(event))
+        asyncio.run(self.roll_pig(event, args))
         return sent
 
 
@@ -141,59 +147,143 @@ def make(request, tmp_path):
     return lambda **kwargs: _Plugin(tmp_path, request.param, **kwargs)
 
 
-def test_long_absence_fills_two_days_once(make):
+def _reminder(sent):
+    (card,) = sent
+    assert card[0] == "今日小猪"
+    return card[2]
+
+
+def test_the_daily_draw_only_reminds(make):
     plugin = make()
     plugin.draw(9)
-    sent = plugin.roll()
-    assert plugin.days() == [0, 1, 2, 9]
-    assert plugin._get_user_collection("u")["total_draws"] == 4
-    assert sent[0] == "card" and "补抽 2 次" in sent[1]
-    assert plugin.roll() == ["card"]
-    assert plugin._get_user_collection("u")["total_draws"] == 4
+    assert "还有 2 天可补签" in _reminder(plugin.roll())
+    assert plugin.days() == [0, 9]
 
 
-@pytest.mark.parametrize(
-    ("previous", "expected"), [(1, [0, 1]), (2, [0, 1, 2]), (3, [0, 1, 2, 3])]
-)
-def test_only_the_gap_before_today_is_filled(make, previous, expected):
+@pytest.mark.parametrize("drawn_today", [True, False])
+def test_every_made_up_pig_is_shown_with_its_picture(make, drawn_today):
     plugin = make()
-    plugin.draw(previous)
-    plugin.roll()
+    plugin.draw(9)
+    if drawn_today:
+        plugin.roll()
+    before = set(plugin._get_user_collection("u")["pigs"])
+    cards = plugin.make_up()
+    assert [title for title, _, _ in cards] == ["补签小猪"] * 2
+    assert ["12月16日" in cards[0][2], "12月17日" in cards[1][2]] == [True, True]
+    for _, pig_id, intro in cards:
+        assert ("新猪入圈" in intro) is (pig_id not in before)
+        before.add(pig_id)
+    assert before == set(plugin._get_user_collection("u")["pigs"])
+    assert plugin.days() == ([0] if drawn_today else []) + [1, 2, 9]
+    assert plugin.make_up() == ["🐽 最近没有漏签，不用补。"]
+    assert _reminder(plugin.roll()) == ""
+
+
+@pytest.mark.parametrize("word", ["补签", "補簽", "补抽", "補抽", " 补签 "])
+def test_both_scripts_trigger_the_command(make, word):
+    plugin = make()
+    plugin.draw(9)
+    assert len(plugin.roll(word)) == 2
+
+
+def test_other_arguments_still_show_todays_pig(make):
+    plugin = make()
+    plugin.draw(9)
+    plugin.roll("随便")
+    assert plugin.days() == [0, 9]
+
+
+@pytest.mark.parametrize(("drawn", "expected"), [([1], [1]), ([2], [1, 2]), ([8, 1], [1, 2, 8])])
+def test_only_days_after_joining_are_filled(make, drawn, expected):
+    plugin = make()
+    for offset in drawn:
+        plugin.draw(offset)
+    plugin.make_up()
     assert plugin.days() == expected
 
 
-def test_an_older_gap_stays_closed_once_the_player_is_back(make):
+def test_new_players_have_nothing_to_make_up(make):
     plugin = make()
-    plugin.draw(8)
-    plugin.draw(1)
-    plugin.roll()
-    assert plugin.days() == [0, 1, 8]
+    assert plugin.make_up() == ["🐽 最近没有漏签，不用补。"]
+    assert _reminder(plugin.roll()) == ""
+    assert plugin.make_up() == ["🐽 最近没有漏签，不用补。"]
+    assert plugin.days() == [0]
 
 
-def test_new_players_get_nothing_extra(make):
-    plugin = make()
-    assert plugin.roll() == ["card"] and plugin.days() == [0]
-
-
-def test_looking_at_someone_else_never_draws(make):
+def test_looking_at_someone_else_neither_draws_nor_reminds(make):
     plugin = make()
     plugin.draw(5)
+    plugin.draw(5, user="other")
     plugin.mentions = ["other"]
-    assert plugin.roll() == ["card"]
+    assert _reminder(plugin.roll()) == ""
     assert plugin.days() == [5]
 
 
-@pytest.mark.parametrize(("setting", "extra"), [(0, 0), (-3, 0), (4, 4), (99, 7), ("bad", 2)])
+@pytest.mark.parametrize(("setting", "extra"), [(4, 4), (99, 7), ("bad", 2)])
 def test_limit_is_clamped(make, setting, extra):
     plugin = make(days=setting)
     plugin.draw(11)
+    plugin.make_up()
+    assert plugin.days() == [*range(1, extra + 1), 11]
+
+
+@pytest.mark.parametrize("setting", [0, -3])
+def test_disabled_means_no_reminder_and_no_draw(make, setting):
+    plugin = make(days=setting)
+    plugin.draw(9)
+    assert _reminder(plugin.roll()) == ""
+    assert plugin.make_up() == ["🐽 本猪圈没有开放补签。"]
+    assert plugin.days() == [0, 9]
+
+
+def test_an_earlier_day_never_rewinds_the_last_meeting(make):
+    plugin = make()
+    plugin.pig_list = [PIGS[1]]
+    plugin.draw(9)
     plugin.roll()
-    assert plugin.days() == [*range(extra + 1), 11]
+    plugin.make_up()
+    record = plugin._get_user_collection("u")["pigs"]["pig-1"]
+    assert (record["last_drawn"], record["count"]) == (_day(0), 3)
 
 
-def test_message_tells_new_pigs_from_repeats():
-    text = CatchUpDrawMixin._catch_up_message([(PIGS[0], True), (PIGS[1], False)])
-    assert "新猪入圈：P0" in text and "再次相遇：P1" in text
+def test_unlock_bookkeeping_survives_drawing_today_first(tmp_path):
+    plugin = _Plugin(tmp_path, "auto")
+    plugin.draw(9)
+    plugin.roll()
+    plugin.pig_list = [PIGS[1]]
+    plugin.make_up()
+
+    def unlocks():
+        daily = plugin.storage.export_documents()["pig_history.json"]["daily"]
+        return {day: (item["draws"], item["new_unlocks"]) for day, item in daily.items()}
+
+    expected = {_day(9): (1, 1), _day(2): (1, 0), _day(1): (1, 0), _day(0): (1, 1)}
+    assert unlocks() == expected
+    assert plugin.storage.rebuild_projections(reason="test")["ok"] is True
+    assert plugin.storage.verify()["ok"] is True
+    assert unlocks() == expected
+
+
+def test_one_failed_card_does_not_hide_the_other_pigs(make, monkeypatch):
+    plugin = make()
+    plugin.draw(9)
+    send, calls = plugin.send_rendered_pig, []
+
+    async def flaky(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise OSError("adapter down")
+        return await send(*args, **kwargs)
+
+    monkeypatch.setattr(plugin, "send_rendered_pig", flaky)
+    assert len(plugin.make_up()) == 1
+    assert len(calls) == 2
+
+
+def test_the_card_still_arrives_if_the_reminder_cannot_be_read(make, monkeypatch):
+    plugin = make()
+    monkeypatch.setattr(plugin, "_missed_days", lambda user_id: 1 / 0)
+    assert _reminder(plugin.roll()) == ""
 
 
 def test_caught_up_days_count_as_draws_but_not_attendance(tmp_path):
@@ -201,6 +291,7 @@ def test_caught_up_days_count_as_draws_but_not_attendance(tmp_path):
     plugin.draw(9)
     plugin.draw(1, user="other")
     plugin.roll()
+    plugin.make_up()
     ids = tuple(pig["id"] for pig in PIGS)
     overview = plugin.storage.get_dashboard_overview(
         start_date=_day(13), end_date=_day(0), catalog_ids=ids
@@ -219,6 +310,7 @@ def test_marker_survives_a_json_round_trip(tmp_path):
     plugin = _Plugin(tmp_path, "auto")
     plugin.draw(9)
     plugin.roll()
+    plugin.make_up()
     documents = plugin.storage.export_documents()
     day = documents["pig_history.json"]["daily"][_day(1)]
     assert day["groups"] == {CATCH_UP_GROUP: ["u"]}
@@ -249,6 +341,7 @@ def test_json_mode_saves_the_caught_up_days(tmp_path):
     plugin = _Plugin(tmp_path, "json")
     plugin.draw(9)
     plugin.roll()
+    plugin.make_up()
     saved = json.loads((tmp_path / "pig_history.json").read_text(encoding="utf-8"))
     assert saved["daily"][_day(1)]["groups"] == {CATCH_UP_GROUP: ["u"]}
     assert saved["users"]["u"]["total_draws"] == 4
@@ -256,9 +349,9 @@ def test_json_mode_saves_the_caught_up_days(tmp_path):
 
 def test_json_day_without_a_record_still_counts_as_drawn(tmp_path):
     plugin = _Plugin(tmp_path, "json")
-    plugin.draw(5)
+    plugin.draw(2)
     plugin.history["daily"][_day(1)] = {"draws": 1, "users": ["u"]}
-    assert plugin.roll() == ["card"]
+    assert plugin.make_up() == ["🐽 最近没有漏签，不用补。"]
 
 
 def test_a_real_visit_under_another_id_beats_the_marker(tmp_path):
@@ -269,7 +362,7 @@ def test_a_real_visit_under_another_id_beats_the_marker(tmp_path):
     assert facts["users"] == {"u"}
 
 
-def test_a_failed_catch_up_keeps_earlier_days_and_todays_draw(tmp_path, monkeypatch):
+def test_a_failed_day_keeps_the_earlier_ones_and_can_be_retried(tmp_path, monkeypatch):
     plugin = _Plugin(tmp_path, "auto")
     plugin.draw(9)
     create = plugin.storage.create_daily_draw
@@ -280,6 +373,9 @@ def test_a_failed_catch_up_keeps_earlier_days_and_todays_draw(tmp_path, monkeypa
         return create(**kwargs)
 
     monkeypatch.setattr(plugin.storage, "create_daily_draw", flaky)
-    sent = plugin.roll()
-    assert plugin.days() == [0, 2, 9]
-    assert sent[0] == "card" and "补抽 1 次" in sent[1]
+    card, notice = plugin.make_up()
+    assert card[0] == "补签小猪" and "没能全部完成" in notice
+    assert plugin.days() == [2, 9]
+    monkeypatch.undo()
+    assert len(plugin.make_up()) == 1
+    assert plugin.days() == [1, 2, 9]

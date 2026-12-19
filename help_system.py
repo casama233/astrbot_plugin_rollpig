@@ -49,6 +49,7 @@ class HelpFeatureState:
     roast_reservation_max_participants: int = 12
     enable_roast_feeding: bool = False
     enable_weekly_tabloid: bool = False
+    enable_catch_up: bool = False
 
 
 def _section(title: str, entries: list[HelpEntry]) -> HelpSection | None:
@@ -84,6 +85,8 @@ def build_help_sections(
         HelpEntry("/明日小猪", t("help.daily.tomorrow")),
         HelpEntry("/本周小猪", t("help.daily.weekly")),
     ]
+    if state.enable_catch_up:
+        daily_entries.insert(1, HelpEntry("/今日小猪 补签", t("help.daily.catch_up")))
     if state.at_view_pig:
         daily_entries[1:1] = [
             HelpEntry('/今日小猪 @群友', t("help.daily.today_other")),

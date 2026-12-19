@@ -137,17 +137,6 @@ def homepage_layout_failures(site_dir: Path) -> list[str]:
             failures.append(f"missing dashboard asset: {asset}")
     return failures
 
-    css = responsive.read_text(encoding="utf-8")
-    required_css = (
-        "@media screen and (min-width: 76.25em)",
-        ".md-main__inner.md-grid:has(.pig-hero--v3) > .md-sidebar",
-        "container: pig-content / inline-size",
-    )
-    for marker in required_css:
-        if marker not in css:
-            failures.append(f"wiki-responsive.css: missing layout contract: {marker}")
-    return failures
-
 
 def main() -> int:
     site_dir = Path(sys.argv[1] if len(sys.argv) > 1 else "site")

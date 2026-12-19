@@ -19,6 +19,7 @@ _HELP_COPY: dict[str, str] = {
     "help.mention.native_at_note": '⚠ QQ必须通过@列表选中群友，手动输入或粘贴无法识别',
     "help.daily.today": '领取今日小猪，重复发只看同一只',
     "help.daily.today_other": '查看对方今日小猪，不会替对方抽',
+    "help.daily.catch_up": '补回最近漏掉的小猪，只进图鉴与 EX',
     "help.daily.yesterday": '调出昨天抓到的那只猪。',
     "help.daily.tomorrow": '偷瞄明日猪运，不会提前解锁图鉴。',
     "help.daily.weekly": '查看本周七天的领猪周报记录。',

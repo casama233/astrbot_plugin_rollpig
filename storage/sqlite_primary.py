@@ -752,7 +752,8 @@ class SQLitePrimaryStorage(LegacySQLiteStorage):
             connection.execute(
                 "INSERT INTO user_pigs(user_id, pig_id, first_unlocked, last_drawn, draw_count) "
                 "VALUES (?, ?, ?, ?, 1) ON CONFLICT(user_id, pig_id) DO UPDATE SET "
-                "last_drawn = excluded.last_drawn, draw_count = user_pigs.draw_count + 1",
+                "last_drawn = MAX(user_pigs.last_drawn, excluded.last_drawn), "
+                "draw_count = user_pigs.draw_count + 1",
                 (canonical_id, pig_id, draw_date, draw_date),
             )
             connection.execute(
